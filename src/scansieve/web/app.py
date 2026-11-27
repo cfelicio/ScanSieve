@@ -1,0 +1,286 @@
+"""Loopback-only Python standard-library ThreadingHTTPServer for ScanSieve."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import threading
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from scansieve.config import AppPaths, DEFAULT_SERVER_HOST, DEFAULT_SERVER_PORT, get_app_paths
+from scansieve.db.repository import CatalogRepository
+from scansieve.web.cache import ProxyMemoryCache
+from scansieve.web.jobs import BackgroundJobRunner
+from scansieve.web.routes.api import ApiResponse, ApiRouter
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_HOST_PORT_RE = re.compile(r"^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?$")
+_ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+
+_EXTRA_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+
+
+def is_valid_loopback_host(host_header: str | None) -> bool:
+    """Validate HTTP Host header strictly against loopback hostnames."""
+    if not host_header:
+        return False
+    candidate = host_header.strip()
+    match = _HOST_PORT_RE.match(candidate)
+    if not match:
+        return False
+    hostname = match.group(1).lower()
+    if hostname not in _ALLOWED_LOOPBACK_HOSTS:
+        return False
+    if ":" in candidate and not candidate.endswith("]"):
+        # Verify port segment is numeric 1..65535
+        port_part = candidate.rsplit(":", 1)[-1]
+        if not port_part.isdigit():
+            return False
+        port_num = int(port_part)
+        if port_num < 1 or port_num > 65535:
+            return False
+    return True
+
+
+class ScanSieveHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound strictly to 127.0.0.1 with shared catalog & caches."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        paths: AppPaths,
+        static_dir: Path = STATIC_DIR,
+        no_ai: bool = False,
+    ) -> None:
+        if server_address[0] != DEFAULT_SERVER_HOST:
+            raise ValueError(f"ScanSieve server must bind strictly to {DEFAULT_SERVER_HOST}")
+        paths.ensure_dirs()
+        self.paths = paths
+        self.no_ai = no_ai
+        self.repo = CatalogRepository(paths.db_path)
+        self.proxy_cache = ProxyMemoryCache(max_entries=10)
+        self.job_runner = BackgroundJobRunner(paths, self.repo, no_ai=no_ai)
+        self.static_dir = static_dir.resolve()
+        self.api_router = ApiRouter(
+            paths=self.paths,
+            repo=self.repo,
+            proxy_cache=self.proxy_cache,
+            job_runner=self.job_runner,
+            no_ai=no_ai,
+        )
+        super().__init__(server_address, ScanSieveRequestHandler)
+
+    def server_close(self) -> None:
+        try:
+            self.job_runner.shutdown()
+        finally:
+            self.proxy_cache.clear()
+            super().server_close()
+
+
+class ScanSieveRequestHandler(BaseHTTPRequestHandler):
+    """HTTP request handler enforcing loopback Host validation and serving API + static UI."""
+
+    protocol_version = "HTTP/1.1"
+    server: ScanSieveHTTPServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Suppress noisy per-request stderr spam; errors still go through handle_error if needed.
+        return
+
+    def _send_bytes(
+        self,
+        status: int,
+        content_type: str,
+        body: bytes,
+        *,
+        cache_control: str = "no-store",
+        send_body: bool = True,
+    ) -> None:
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if send_body and body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return
+
+    def _send_api_response(self, resp: ApiResponse, *, send_body: bool = True) -> None:
+        self._send_bytes(
+            resp.status,
+            resp.content_type,
+            resp.body,
+            cache_control=resp.cache_control,
+            send_body=send_body,
+        )
+
+    def _check_host(self) -> bool:
+        if is_valid_loopback_host(self.headers.get("Host")):
+            return True
+        payload = json.dumps({"error": "Forbidden: non-loopback Host header"}).encode("utf-8")
+        self._send_bytes(HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", payload)
+        return False
+
+    def _read_request_body(self) -> bytes:
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return b""
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return b""
+        if length <= 0:
+            return b""
+        # Guard against unreasonable payloads (> 8 MiB JSON)
+        if length > 8 * 1024 * 1024:
+            raise ValueError("Request payload too large")
+        return self.rfile.read(length)
+
+    def _serve_static(self, req_path: str, *, send_body: bool = True) -> None:
+        rel = "index.html" if req_path in ("", "/") else req_path.lstrip("/")
+        if rel.startswith("static/"):
+            rel = rel[len("static/") :]
+        if not rel or rel.endswith("/"):
+            rel = "index.html"
+
+        try:
+            target = (self.server.static_dir / rel).resolve()
+        except OSError:
+            self._send_bytes(
+                HTTPStatus.NOT_FOUND,
+                "text/plain; charset=utf-8",
+                b"Not found",
+                send_body=send_body,
+            )
+            return
+
+        if not target.is_relative_to(self.server.static_dir) or not target.is_file():
+            self._send_bytes(
+                HTTPStatus.NOT_FOUND,
+                "text/plain; charset=utf-8",
+                b"Not found",
+                send_body=send_body,
+            )
+            return
+
+        suffix = target.suffix.lower()
+        content_type = _EXTRA_MIME_TYPES.get(suffix)
+        if content_type is None:
+            guessed, _ = mimetypes.guess_type(str(target))
+            content_type = guessed or "application/octet-stream"
+
+        data = target.read_bytes()
+        cache_ctrl = "no-cache" if suffix in (".html", ".js", ".css") else "public, max-age=3600"
+        self._send_bytes(
+            HTTPStatus.OK,
+            content_type,
+            data,
+            cache_control=cache_ctrl,
+            send_body=send_body,
+        )
+
+    def _handle_request(self, method: str, *, send_body: bool = True) -> None:
+        if not self._check_host():
+            return
+
+        parsed = urlsplit(self.path)
+        req_path = parsed.path
+
+        if req_path.startswith("/api/"):
+            try:
+                raw_body = self._read_request_body() if method in ("POST", "PATCH", "PUT") else b""
+            except ValueError as exc:
+                payload = json.dumps({"error": str(exc)}).encode("utf-8")
+                self._send_bytes(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    "application/json; charset=utf-8",
+                    payload,
+                    send_body=send_body,
+                )
+                return
+
+            api_method = "GET" if method == "HEAD" else method
+            resp = self.server.api_router.dispatch(api_method, req_path, parsed.query, raw_body)
+            self._send_api_response(resp, send_body=send_body)
+            return
+
+        if method in ("GET", "HEAD"):
+            self._serve_static(req_path, send_body=send_body)
+            return
+
+        payload = json.dumps({"error": "Method not allowed"}).encode("utf-8")
+        self._send_bytes(HTTPStatus.METHOD_NOT_ALLOWED, "application/json; charset=utf-8", payload)
+
+    def do_GET(self) -> None:
+        self._handle_request("GET", send_body=True)
+
+    def do_HEAD(self) -> None:
+        self._handle_request("HEAD", send_body=False)
+
+    def do_POST(self) -> None:
+        self._handle_request("POST", send_body=True)
+
+    def do_PATCH(self) -> None:
+        self._handle_request("PATCH", send_body=True)
+
+    def do_DELETE(self) -> None:
+        self._handle_request("DELETE", send_body=True)
+
+
+def create_server(
+    *,
+    port: int = DEFAULT_SERVER_PORT,
+    data_dir: Path | str | None = None,
+    paths: AppPaths | None = None,
+    no_ai: bool = False,
+) -> ScanSieveHTTPServer:
+    """Create a loopback ScanSieveHTTPServer bound strictly to 127.0.0.1."""
+    resolved_paths = paths or get_app_paths(data_dir)
+    return ScanSieveHTTPServer((DEFAULT_SERVER_HOST, port), paths=resolved_paths, no_ai=no_ai)
+
+
+def run_server(
+    *,
+    port: int = DEFAULT_SERVER_PORT,
+    data_dir: Path | str | None = None,
+    open_browser: bool = False,
+    no_ai: bool = False,
+) -> None:
+    """Start the loopback HTTP server until interrupted."""
+    server = create_server(port=port, data_dir=data_dir, no_ai=no_ai)
+    actual_port = server.server_address[1]
+    url = f"http://{DEFAULT_SERVER_HOST}:{actual_port}/"
+
+    if open_browser:
+        threading.Timer(0.25, lambda: webbrowser.open(url)).start()
+
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

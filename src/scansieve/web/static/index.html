@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScanSieve — Film Archive Review</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand">ScanSieve</span>
+        <div class="view-tabs" role="tablist">
+          <button id="btnViewGrid" class="tab-btn active" type="button" title="Contact Sheet (Esc)">Contact Sheet</button>
+          <button id="btnViewInspector" class="tab-btn" type="button" title="Inspector (Enter)">Inspector</button>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <input id="searchInput" class="search-input" type="search" placeholder="Filter by filename or date..." aria-label="Search frames" />
+        <select id="sortSelect" class="select-input" aria-label="Sort frames">
+          <option value="path:asc">Sort: Path (A–Z)</option>
+          <option value="path:desc">Sort: Path (Z–A)</option>
+          <option value="date:asc">Sort: Date (Oldest)</option>
+          <option value="date:desc">Sort: Date (Newest)</option>
+          <option value="confidence:asc">Sort: Confidence (Lowest)</option>
+        </select>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btnAddRoot" class="btn btn-secondary" type="button">+ Add Folder</button>
+        <button id="btnAnalyzeGeom" class="btn btn-ghost" type="button" title="Detect film borders, deskew tilt, multi-frame splits, B&amp;W &amp; negatives">Analyze Geometry</button>
+        <button id="btnAnalyzeAi" class="btn btn-secondary" type="button" title="Run local Vision-Language Model for upright orientation &amp; quartz date OCR">Analyze AI</button>
+        <button id="btnAiSettings" class="btn btn-secondary" type="button" title="Settings &amp; Local AI Runtime">Settings / AI</button>
+        <button id="btnOpenExport" class="btn btn-primary" type="button" title="Export 16-bit masters &amp; viewing copies">Export</button>
+        <button id="btnHelp" class="btn btn-icon" type="button" title="Keyboard Shortcuts (?)">?</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <section class="sidebar-section">
+          <h2 class="sidebar-heading">Smart Filters</h2>
+          <ul id="smartFilters" class="filter-list">
+            <li><button type="button" class="filter-item active" data-filter="all"><span>All Frames</span><span class="count-badge" data-count="all">0</span></button></li>
+            <li><button type="button" class="filter-item" data-filter="needs_review"><span>Needs Review</span><span class="count-badge warn" data-count="needs_review">0</span></button></li>
+            <li><button type="button" class="filter-item" data-filter="multiframe"><span>Multi-Frame</span><span class="count-badge" data-count="multiframe">0</span></button></li>
+            <li><button type="button" class="filter-item" data-filter="uninverted"><span>Uninverted</span><span class="count-badge" data-count="uninverted">0</span></button></li>
+            <li><button type="button" class="filter-item" data-filter="bw"><span>B&amp;W</span><span class="count-badge" data-count="bw">0</span></button></li>
+            <li><button type="button" class="filter-item" data-filter="undated"><span>Undated</span><span class="count-badge" data-count="undated">0</span></button></li>
+            <li><button type="button" class="filter-item" data-filter="ambiguous"><span>Ambiguous Dates</span><span class="count-badge warn" data-count="ambiguous_dates">0</span></button></li>
+            <li><button type="button" class="filter-item" data-filter="approved"><span>Approved</span><span class="count-badge ok" data-count="approved">0</span></button></li>
+          </ul>
+        </section>
+
+        <section class="sidebar-section sidebar-roots">
+          <div class="sidebar-heading-row">
+            <h2 class="sidebar-heading">Folders</h2>
+            <button id="btnClearFolder" class="link-btn hidden" type="button">All</button>
+          </div>
+          <div id="rootsTree" class="roots-tree">
+            <p class="empty-hint">No scan folders added yet.</p>
+          </div>
+        </section>
+
+        <!-- Subtle Background Job Progress Bar -->
+        <section id="jobBar" class="job-bar hidden" aria-live="polite">
+          <div class="job-bar-header">
+            <span id="jobLabel" class="job-label">Idle</span>
+            <span id="jobPct" class="job-pct">0%</span>
+          </div>
+          <div class="job-track">
+            <div id="jobFill" class="job-fill" style="width: 0%"></div>
+          </div>
+          <div id="jobMessage" class="job-msg"></div>
+        </section>
+      </aside>
+
+      <!-- Main Stage: Contact Sheet OR Inspector -->
+      <main class="main-stage">
+        <div id="stageJobBanner" class="stage-job-banner hidden" role="status" aria-live="polite">
+          <span id="stageJobLabel" class="stage-job-label">Working</span>
+          <div class="stage-job-track">
+            <div id="stageJobFill" class="job-fill" style="width: 0%"></div>
+          </div>
+          <span id="stageJobPct" class="stage-job-pct">0%</span>
+          <span id="stageJobMsg" class="stage-job-msg"></span>
+        </div>
+        <!-- Contact Sheet Grid View -->
+        <section id="gridView" class="grid-view">
+          <div id="gridEmpty" class="empty-state hidden">
+            <h3>No frames match this filter</h3>
+            <p>Add a scan folder or adjust your sidebar filter.</p>
+            <button id="btnEmptyAddRoot" class="btn btn-primary" type="button">+ Add Scan Folder</button>
+          </div>
+          <div id="contactGrid" class="contact-grid"></div>
+          <div id="paginationBar" class="pagination-bar hidden">
+            <button id="btnPrevPage" class="btn btn-ghost" type="button">Previous</button>
+            <span id="pageLabel" class="page-label">Page 1 of 1</span>
+            <button id="btnNextPage" class="btn btn-ghost" type="button">Next</button>
+          </div>
+
+          <!-- Floating Batch Action Bar -->
+          <div id="batchBar" class="batch-bar hidden">
+            <span id="batchCount" class="batch-count">0 selected</span>
+            <button id="btnBatchSelectAll" class="btn btn-ghost btn-sm" type="button">Select All</button>
+            <button id="btnBatchClear" class="btn btn-ghost btn-sm" type="button">Clear</button>
+            <span class="batch-sep"></span>
+            <button id="btnBatchApprove" class="btn btn-ok btn-sm" type="button">Approve</button>
+            <button id="btnBatchReject" class="btn btn-danger btn-sm" type="button">Reject</button>
+            <button id="btnBatchRotate" class="btn btn-secondary btn-sm" type="button">Rotate 90°</button>
+            <button id="btnBatchApplyRecipe" class="btn btn-secondary btn-sm" type="button">Apply Recipe from Active</button>
+            <button id="btnBatchPropagateDate" class="btn btn-secondary btn-sm" type="button">Propagate Date to Selection</button>
+          </div>
+        </section>
+
+        <!-- Single-Frame Inspector View -->
+        <section id="inspectorView" class="inspector-view hidden">
+          <!-- Inspector Center Canvas Column -->
+          <div class="inspector-canvas-col">
+            <div class="inspector-toolbar">
+              <div class="toolbar-group">
+                <button id="btnBackToGrid" class="btn btn-ghost btn-sm" type="button" title="Back to Grid (Esc)">&larr; Grid</button>
+                <button id="btnPrevFrame" class="btn btn-ghost btn-sm" type="button" title="Previous Frame (Left)">&lsaquo; Prev</button>
+                <span id="inspectorCounter" class="counter-pill">0 / 0</span>
+                <button id="btnNextFrame" class="btn btn-ghost btn-sm" type="button" title="Next Frame (Right)">Next &rsaquo;</button>
+              </div>
+
+              <div class="toolbar-group toolbar-title">
+                <span id="inspectorFilename" class="inspector-filename">—</span>
+                <div id="siblingPills" class="sibling-pills"></div>
+              </div>
+
+              <div class="toolbar-group">
+                <button id="btnZoomFit" class="btn btn-ghost btn-sm active" type="button">Fit</button>
+                <button id="btnZoom100" class="btn btn-ghost btn-sm" type="button">100%</button>
+                <button id="btnPeekBefore" class="btn btn-secondary btn-sm" type="button" title="Hold Space or \ for Before view">Peek Before</button>
+                <button id="btnToggleCropMode" class="btn btn-secondary btn-sm" type="button" title="Edit Crop / Split (C)">Edit Crop / Split</button>
+              </div>
+            </div>
+
+            <!-- Crop / Multi-Frame Sub-Toolbar (visible only in Crop mode) -->
+            <div id="cropToolbar" class="crop-toolbar hidden">
+              <div class="toolbar-group">
+                <label class="inline-slider-label" for="deskewSlider">
+                  Deskew <span id="deskewVal">0.0°</span>
+                  <input id="deskewSlider" type="range" min="-5.0" max="5.0" step="0.1" value="0" />
+                </label>
+                <button id="btnResetDeskew" class="btn btn-ghost btn-sm" type="button">0°</button>
+                <label class="inline-slider-label" for="selCropAspect" title="Preserve crop aspect ratio while resizing (or switch to Freeform)">
+                  Aspect
+                  <select id="selCropAspect" class="select-input">
+                    <option value="keep">Keep Ratio (Default)</option>
+                    <option value="free">Freeform</option>
+                    <option value="source">Original Scan</option>
+                    <option value="3:2">3:2</option>
+                    <option value="2:3">2:3</option>
+                    <option value="4:3">4:3</option>
+                    <option value="3:4">3:4</option>
+                    <option value="6:7">6:7</option>
+                    <option value="1:1">1:1</option>
+                    <option value="16:9">16:9</option>
+                  </select>
+                </label>
+              </div>
+              <div class="toolbar-group">
+                <button id="btnAddFrameBox" class="btn btn-secondary btn-sm" type="button">+ Add Frame Box</button>
+                <button id="btnDeleteFrameBox" class="btn btn-danger btn-sm" type="button">Delete Frame Box</button>
+                <button id="btnAutoResplit" class="btn btn-secondary btn-sm" type="button">Auto Re-Split Strip</button>
+                <button id="btnResetCrop" class="btn btn-ghost btn-sm" type="button">Full Frame</button>
+              </div>
+            </div>
+
+            <!-- Canvas Viewport -->
+            <div id="canvasStage" class="canvas-stage">
+              <canvas id="reviewCanvas"></canvas>
+              <div id="canvasOverlayStatus" class="canvas-badge hidden"></div>
+            </div>
+          </div>
+
+          <!-- Right Control Panel -->
+          <aside class="inspector-panel">
+            <!-- Status & Review -->
+            <div class="panel-block">
+              <div class="panel-row">
+                <span id="statusBadge" class="status-pill pending">Pending</span>
+                <button id="btnClearReview" class="btn btn-ghost btn-xs hidden" type="button">Clear Review</button>
+              </div>
+              <div id="reviewReasons" class="reasons-list hidden"></div>
+              <div class="btn-grid-2">
+                <button id="btnApprove" class="btn btn-ok" type="button" title="Approve &amp; Next (A)">Approve (A)</button>
+                <button id="btnReject" class="btn btn-danger" type="button" title="Reject (X)">Reject (X)</button>
+              </div>
+            </div>
+
+            <!-- Orientation -->
+            <div class="panel-block">
+              <div class="panel-header">
+                <h3>Orientation</h3>
+                <span id="rotationReadout" class="muted-val">0°</span>
+              </div>
+              <div class="btn-grid-3">
+                <button id="btnRotCCW" class="btn btn-secondary btn-sm" type="button" title="Rotate -90° (L)">-90° (L)</button>
+                <button id="btnRot180" class="btn btn-secondary btn-sm" type="button">180°</button>
+                <button id="btnRotCW" class="btn btn-secondary btn-sm" type="button" title="Rotate +90° (R)">+90° (R)</button>
+              </div>
+            </div>
+
+            <!-- Tonal & Inversion Controls -->
+            <div class="panel-block">
+              <div class="panel-header">
+                <h3>Tone &amp; Negative</h3>
+                <button id="btnResetRecipe" class="link-btn" type="button">Reset to Auto</button>
+              </div>
+
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <input id="chkInvertNeg" type="checkbox" />
+                  <span>Invert Negative</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="chkAutoLevels" type="checkbox" />
+                  <span>Auto-Levels</span>
+                </label>
+                <label class="toggle-row" id="autoWbRow">
+                  <input id="chkAutoWb" type="checkbox" />
+                  <span>Auto White Balance</span>
+                </label>
+                <label class="toggle-row">
+                  <input id="chkIsBw" type="checkbox" />
+                  <span>B&amp;W / Monochrome</span>
+                </label>
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-item">
+                  <div class="slider-head"><span>Low Clip %</span><span id="valClipLow">0.10</span></div>
+                  <input id="sldClipLow" type="range" min="0" max="2" step="0.05" value="0.1" />
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head"><span>High Clip %</span><span id="valClipHigh">0.10</span></div>
+                  <input id="sldClipHigh" type="range" min="0" max="2" step="0.05" value="0.1" />
+                </div>
+                <div class="slider-item" id="wbStrengthWrap">
+                  <div class="slider-head"><span>WB Strength</span><span id="valWbStrength">0.50</span></div>
+                  <input id="sldWbStrength" type="range" min="0" max="1" step="0.05" value="0.5" />
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head"><span>Exposure EV</span><span id="valExposure">0.00</span></div>
+                  <input id="sldExposure" type="range" min="-3" max="3" step="0.05" value="0" />
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head"><span>Contrast</span><span id="valContrast">0.00</span></div>
+                  <input id="sldContrast" type="range" min="-1" max="1" step="0.05" value="0" />
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head"><span>Warmth</span><span id="valWarmth">0.00</span></div>
+                  <input id="sldWarmth" type="range" min="-1" max="1" step="0.05" value="0" />
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head"><span>Tint</span><span id="valTint">0.00</span></div>
+                  <input id="sldTint" type="range" min="-1" max="1" step="0.05" value="0" />
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head"><span>Saturation</span><span id="valSaturation">0.00</span></div>
+                  <input id="sldSaturation" type="range" min="-1" max="1" step="0.05" value="0" />
+                </div>
+              </div>
+
+              <div class="btn-grid-2 mt-sm">
+                <button id="btnCopyRecipe" class="btn btn-secondary btn-sm" type="button">Copy Recipe</button>
+                <button id="btnPasteRecipe" class="btn btn-secondary btn-sm" type="button" disabled>Paste to Selected</button>
+              </div>
+            </div>
+
+            <!-- Date Panel -->
+            <div class="panel-block">
+              <div class="panel-header">
+                <h3>Photo Date</h3>
+                <span id="dateSourcePill" class="muted-val">none</span>
+              </div>
+              <div id="rawDateBox" class="raw-date-box hidden">
+                Stamp: <code id="rawDateText"></code>
+              </div>
+              <div class="date-input-row">
+                <input id="dateIsoInput" class="date-input" type="date" aria-label="ISO Date" />
+                <button id="btnClearDate" class="btn btn-ghost btn-xs" type="button" title="Clear date">Clear</button>
+              </div>
+              <div class="btn-stack mt-sm">
+                <button id="btnSwapDateFormat" class="btn btn-secondary btn-sm hidden" type="button">Swap YY-MM-DD &harr; MM-DD-YY</button>
+                <button id="btnApplyDateFolder" class="btn btn-secondary btn-sm" type="button">Apply Date to Same Folder</button>
+              </div>
+            </div>
+
+            <!-- Source Metadata -->
+            <div class="panel-block">
+              <details class="meta-details">
+                <summary>Source Metadata</summary>
+                <dl id="sourceMetaList" class="meta-dl"></dl>
+              </details>
+            </div>
+          </aside>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Add Root Folder Modal -->
+  <div id="addRootModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="addRootTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="addRootTitle">Add Scan Folder</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="addRootModal">&times;</button>
+      </div>
+      <form id="addRootForm" class="modal-body">
+        <label class="field-label" for="rootPathInput">Folder Path (read-only source)</label>
+        <div class="path-input-row">
+          <input id="rootPathInput" class="text-input" type="text" placeholder="e.g. D:\FilmScans\Roll_1998" required />
+          <button id="btnAddRootGo" class="btn btn-secondary btn-sm" type="button">Go</button>
+        </div>
+
+        <div class="fs-browser-box">
+          <div class="fs-browser-bar">
+            <div id="addRootFsRoots" class="fs-roots-row"></div>
+          </div>
+          <div class="fs-nav-row">
+            <button id="btnAddRootUp" class="btn btn-ghost btn-xs" type="button" title="Parent folder">&uarr; Up</button>
+            <div id="addRootBreadcrumbs" class="fs-breadcrumbs"></div>
+            <span id="addRootScanHint" class="muted-val fs-scan-hint"></span>
+          </div>
+          <div id="addRootDirList" class="fs-dir-list"></div>
+        </div>
+
+        <label class="field-label" for="rootLabelInput">Display Label (optional)</label>
+        <input id="rootLabelInput" class="text-input" type="text" placeholder="e.g. Coolscan Roll 01" />
+        <label class="toggle-row mt-sm">
+          <input id="rootAutoAnalyze" type="checkbox" checked />
+          <span>Automatically run border crop &amp; state detection after scan</span>
+        </label>
+        <div id="addRootError" class="error-text hidden"></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="addRootModal">Cancel</button>
+          <button class="btn btn-primary" type="submit">Scan Folder</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Propagate Date Modal (for Grid selection when active frame has no date) -->
+  <div id="datePromptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="datePromptTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="datePromptTitle">Propagate Date to Selection</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="datePromptModal">&times;</button>
+      </div>
+      <form id="datePromptForm" class="modal-body">
+        <label class="field-label" for="datePromptInput">Date (YYYY-MM-DD)</label>
+        <input id="datePromptInput" class="text-input" type="date" required />
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="datePromptModal">Cancel</button>
+          <button class="btn btn-primary" type="submit">Apply to Selection</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Overlay -->
+  <div id="shortcutsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcutsTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="shortcutsTitle">Keyboard Shortcuts</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="shortcutsModal">&times;</button>
+      </div>
+      <div class="modal-body shortcuts-grid">
+        <div><kbd>&larr;</kbd> / <kbd>&rarr;</kbd></div><div>Previous / Next frame</div>
+        <div><kbd>A</kbd></div><div>Approve frame &amp; advance</div>
+        <div><kbd>X</kbd></div><div>Reject frame</div>
+        <div><kbd>R</kbd> / <kbd>L</kbd></div><div>Rotate +90° CW / -90° CCW</div>
+        <div><kbd>C</kbd></div><div>Toggle Crop &amp; Multi-Frame editor</div>
+        <div><kbd>Space</kbd> or <kbd>\</kbd></div><div>Hold for raw Before view</div>
+        <div><kbd>Esc</kbd></div><div>Exit modal / Crop mode / Return to Grid</div>
+        <div><kbd>?</kbd></div><div>Toggle this shortcut overlay</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings -> AI Runtime Modal -->
+  <div id="aiSettingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="aiSettingsTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="aiSettingsTitle">Settings &rarr; AI Runtime</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="aiSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body ai-modal-body">
+        <div class="ai-status-card">
+          <div class="ai-status-row">
+            <span class="field-label">Detected Hardware</span>
+            <span id="aiHardwareSummary" class="muted-val">Checking...</span>
+          </div>
+          <div class="ai-status-row">
+            <span class="field-label">Runtime Status</span>
+            <span id="aiInstallStatus" class="status-pill pending">Checking</span>
+          </div>
+          <div id="aiInstallDetails" class="ai-details-text"></div>
+        </div>
+
+        <div class="toggle-list">
+          <label class="toggle-row">
+            <input id="chkAiExternalMode" type="checkbox" />
+            <span>Use External OpenAI-Compatible Vision Endpoint</span>
+          </label>
+          <label class="toggle-row">
+            <input id="chkAiDisabled" type="checkbox" />
+            <span>Disable AI (--no-ai mode)</span>
+          </label>
+        </div>
+
+        <div id="aiManagedSection" class="ai-section">
+          <div class="ai-form-grid">
+            <div>
+              <label class="field-label" for="selAiBackend">Backend</label>
+              <select id="selAiBackend" class="select-input full-width">
+                <option value="auto">Auto (Recommended)</option>
+                <option value="cuda">NVIDIA CUDA</option>
+                <option value="vulkan">Vulkan (AMD / Intel / NVIDIA)</option>
+                <option value="metal">Apple Metal</option>
+                <option value="cpu">CPU Fallback</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="selAiModelProfile">Vision Model Profile</label>
+              <select id="selAiModelProfile" class="select-input full-width">
+                <option value="lite">Lite: Qwen2.5-VL-3B (Q4_K_M, ~2.6 GiB — 4–6 GB VRAM)</option>
+                <option value="default">Default: Qwen2.5-VL-7B (Q4_K_M, ~5.2 GiB — 8+ GB VRAM)</option>
+                <option value="qwen3_8b">Qwen3-VL-8B (Q4_K_M + F16 vision, ~5.8 GiB — 8+ GB VRAM)</option>
+                <option value="quality">High Quality: Qwen3-VL-8B (Q8_0 + F16 vision, ~9.2 GiB — 12+ GB VRAM)</option>
+                <option value="ultra">Ultra: Qwen3-VL-30B-A3B MoE (Q4_K_M + F16 vision, ~18.3 GiB — 24+ GB VRAM)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="ai-download-row">
+            <button id="btnAiDownload" class="btn btn-secondary" type="button">Download Runtime &amp; Model</button>
+          </div>
+
+          <div id="aiDownloadProgressWrap" class="ai-progress-wrap hidden">
+            <div class="job-bar-header">
+              <span id="aiDownloadLabel" class="job-label">Downloading...</span>
+              <span id="aiDownloadPct" class="job-pct">0%</span>
+            </div>
+            <div class="job-track">
+              <div id="aiDownloadFill" class="job-fill" style="width: 0%"></div>
+            </div>
+            <div id="aiDownloadMsg" class="job-msg"></div>
+          </div>
+        </div>
+
+        <div id="aiExternalSection" class="ai-section hidden">
+          <label class="field-label" for="inpAiEndpointUrl">OpenAI-Compatible Base URL</label>
+          <input id="inpAiEndpointUrl" class="text-input" type="url" placeholder="http://127.0.0.1:8080/v1" />
+          <label class="field-label" for="inpAiExternalModel">Model Name</label>
+          <input id="inpAiExternalModel" class="text-input" type="text" placeholder="e.g. Qwen2.5-VL-7B-Instruct" />
+        </div>
+
+        <div class="ai-options-row">
+          <label class="ai-inline-field">
+            <span>Confidence Threshold</span>
+            <input id="inpAiThreshold" class="text-input input-sm-num" type="number" min="0" max="1" step="0.05" value="0.80" />
+          </label>
+          <label class="toggle-row">
+            <input id="chkAiCornerZoom" type="checkbox" checked />
+            <span>Two-pass Corner Zoom for Date Stamps</span>
+          </label>
+          <label class="toggle-row">
+            <input id="chkAiReanalyze" type="checkbox" />
+            <span>Re-analyze already analyzed frames</span>
+          </label>
+        </div>
+
+        <div id="aiAnalyzeProgressWrap" class="ai-progress-wrap hidden">
+          <div class="job-bar-header">
+            <span id="aiAnalyzeLabel" class="job-label">Running AI Analysis...</span>
+            <span id="aiAnalyzePct" class="job-pct">0%</span>
+          </div>
+          <div class="job-track">
+            <div id="aiAnalyzeFill" class="job-fill" style="width: 0%"></div>
+          </div>
+          <div id="aiAnalyzeMsg" class="job-msg"></div>
+        </div>
+
+        <div id="aiSettingsError" class="error-text hidden"></div>
+
+        <div class="modal-actions ai-modal-actions">
+          <button id="btnAiSaveSettings" class="btn btn-secondary" type="button">Save Settings</button>
+          <button id="btnAiRunAnalysis" class="btn btn-primary" type="button">Run AI Analysis on Unanalyzed Frames</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Drawer Modal -->
+  <div id="exportModal" class="modal-backdrop drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+    <div class="modal-card drawer-card">
+      <div class="modal-head">
+        <h3 id="exportModalTitle">Export 16-Bit Masters &amp; Viewing Copies</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="exportModal">&times;</button>
+      </div>
+      <div class="modal-body export-modal-body">
+        <div class="ai-form-grid">
+          <div>
+            <label class="field-label" for="selExportScope">Export Scope</label>
+            <select id="selExportScope" class="select-input full-width">
+              <option value="approved">Approved only</option>
+              <option value="selection">Current selection (0)</option>
+              <option value="all">All non-rejected</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="inpExportDest">Output Root Folder</label>
+            <div class="path-input-row mt-xs">
+              <input id="inpExportDest" class="text-input" type="text" placeholder="e.g. D:\FilmArchive_Export" />
+              <button id="btnBrowseExportDest" class="btn btn-secondary btn-sm" type="button">Browse...</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-section">
+          <label class="toggle-row">
+            <input id="chkExportMasters" type="checkbox" checked />
+            <span><strong>16-Bit Archival TIFF Master</strong> (preserves ICC &amp; DPI)</span>
+          </label>
+          <div id="exportMastersOptions" class="ai-form-grid">
+            <div>
+              <label class="field-label" for="selExportMasterMode">Master Mode</label>
+              <select id="selExportMasterMode" class="select-input full-width">
+                <option value="toned_master">Toned Master (apply recipe)</option>
+                <option value="geometry_only_master">Geometry-Only Master (crop/deskew/rotate)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="selExportCompression">Lossless Compression</label>
+              <select id="selExportCompression" class="select-input full-width">
+                <option value="adobe_deflate">Adobe Deflate (universal, recommended)</option>
+                <option value="lzw">LZW (universal)</option>
+                <option value="zstd">ZSTD (smaller; Lightroom/GIMP — not Windows Photos)</option>
+                <option value="none">Uncompressed</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-section">
+          <label class="toggle-row">
+            <input id="chkExportViewing" type="checkbox" checked />
+            <span><strong>Viewing Copy</strong> (LittleCMS2 sRGB + EXIF/XMP)</span>
+          </label>
+          <div id="exportViewingOptions" class="export-viewing-grid">
+            <div>
+              <label class="field-label" for="selExportViewingFormat">Format</label>
+              <select id="selExportViewingFormat" class="select-input full-width">
+                <option value="jpeg">JPEG</option>
+                <option value="avif">AVIF</option>
+                <option value="webp">WebP</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="inpExportQuality">Quality (1–100)</label>
+              <input id="inpExportQuality" class="text-input full-width" type="number" min="1" max="100" value="92" />
+            </div>
+            <div>
+              <label class="field-label" for="inpExportMaxEdge">Max Long Edge (px)</label>
+              <input id="inpExportMaxEdge" class="text-input full-width" type="number" min="64" max="30000" placeholder="Full res" />
+            </div>
+          </div>
+        </div>
+
+        <details class="meta-details">
+          <summary>Folder Organization Templates &amp; Collision Rules</summary>
+          <div class="export-templates-grid mt-sm">
+            <div>
+              <label class="field-label" for="inpExportDatedTpl">Dated Template</label>
+              <input id="inpExportDatedTpl" class="text-input full-width" type="text" value="{year}/{year}-{month}/{stem}_f{frame:02d}" />
+            </div>
+            <div>
+              <label class="field-label" for="inpExportUndatedTpl">Undated Template</label>
+              <input id="inpExportUndatedTpl" class="text-input full-width" type="text" value="Undated/{rel_dir}/{stem}" />
+            </div>
+            <label class="toggle-row">
+              <input id="chkExportOmitSingleSuffix" type="checkbox" checked />
+              <span>Omit _f01 suffix on single-frame scans</span>
+            </label>
+            <label class="toggle-row">
+              <input id="chkExportOverwrite" type="checkbox" />
+              <span>Overwrite existing files instead of suffixing _2, _3</span>
+            </label>
+          </div>
+        </details>
+
+        <div class="ai-status-card">
+          <div class="ai-status-row">
+            <span class="field-label">Sample Output Paths</span>
+            <span id="exportPreviewCount" class="muted-val">0 frames</span>
+          </div>
+          <div id="exportPreviewList" class="export-preview-list">Enter an output folder to preview paths.</div>
+        </div>
+
+        <div id="exportProgressWrap" class="ai-progress-wrap hidden">
+          <div class="job-bar-header">
+            <span id="exportProgressLabel" class="job-label">Exporting...</span>
+            <span id="exportProgressPct" class="job-pct">0%</span>
+          </div>
+          <div class="job-track">
+            <div id="exportProgressFill" class="job-fill" style="width: 0%"></div>
+          </div>
+          <div id="exportProgressMsg" class="job-msg"></div>
+        </div>
+
+        <div id="exportRunsWrap" class="ai-status-card hidden">
+          <div class="ai-status-row">
+            <span class="field-label">Recent Export Runs</span>
+            <button id="btnRetryExportRun" class="btn btn-secondary btn-xs hidden" type="button">Retry Failed Items</button>
+          </div>
+          <div id="exportRunsList" class="export-runs-list"></div>
+          <div id="exportFailedList" class="export-failed-list hidden"></div>
+        </div>
+
+        <div id="exportError" class="error-text hidden"></div>
+
+        <div class="modal-actions ai-modal-actions">
+          <button id="btnSaveExportSettings" class="btn btn-secondary" type="button">Save Defaults</button>
+          <button id="btnStartExport" class="btn btn-primary" type="button">Start Export</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Standalone Folder Browser Modal (for Export Output Root) -->
+  <div id="folderBrowserModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="folderBrowserTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="folderBrowserTitle">Choose Folder</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="folderBrowserModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="path-input-row">
+          <input id="fbPathInput" class="text-input" type="text" placeholder="Folder path..." />
+          <button id="btnFbGo" class="btn btn-secondary btn-sm" type="button">Go</button>
+        </div>
+        <div class="fs-browser-box">
+          <div class="fs-browser-bar">
+            <div id="fbFsRoots" class="fs-roots-row"></div>
+          </div>
+          <div class="fs-nav-row">
+            <button id="btnFbUp" class="btn btn-ghost btn-xs" type="button" title="Parent folder">&uarr; Up</button>
+            <div id="fbBreadcrumbs" class="fs-breadcrumbs"></div>
+            <button id="btnFbNewFolder" class="btn btn-secondary btn-xs" type="button">+ New Folder</button>
+          </div>
+          <div id="fbNewFolderRow" class="path-input-row hidden">
+            <input id="fbNewFolderInput" class="text-input" type="text" placeholder="New folder name..." />
+            <button id="btnFbCreateFolder" class="btn btn-primary btn-xs" type="button">Create</button>
+            <button id="btnFbCancelFolder" class="btn btn-ghost btn-xs" type="button">Cancel</button>
+          </div>
+          <div id="fbError" class="error-text hidden"></div>
+          <div id="fbDirList" class="fs-dir-list"></div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="folderBrowserModal">Cancel</button>
+          <button id="btnFbSelect" class="btn btn-primary" type="button">Use This Folder</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Run / AI Setup Wizard Modal -->
+  <div id="setupWizardModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="setupWizardTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="setupWizardTitle">Optional AI Runtime Setup</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" id="btnWizClose">&times;</button>
+      </div>
+      <div class="modal-body ai-modal-body">
+        <div id="wizWarningBanner" class="wiz-callout wiz-callout-warn hidden"></div>
+        <div class="wiz-callout">
+          <strong>What works without AI:</strong> 16-bit scanning, border crop, deskew, multi-frame splitting, B&amp;W/negative inversion, manual editing, and archival export all run immediately offline.<br />
+          <strong>What Local AI adds:</strong> Automatic upright rotation (0&deg;/90&deg;/180&deg;/270&deg;) and quartz camera date-stamp OCR with roll disambiguation (downloaded once into <code>data/runtime/</code>).
+        </div>
+        <div class="ai-status-card">
+          <div class="ai-status-row">
+            <span class="field-label">Detected Hardware</span>
+            <span id="wizHardwareSummary" class="muted-val">Checking...</span>
+          </div>
+          <div class="ai-status-row">
+            <span class="field-label">Runtime Status</span>
+            <span id="wizInstallStatus" class="status-pill pending">Not Installed</span>
+          </div>
+        </div>
+        <div class="ai-section">
+          <div class="ai-form-grid">
+            <div>
+              <label class="field-label" for="wizSelBackend">Backend</label>
+              <select id="wizSelBackend" class="select-input full-width">
+                <option value="auto">Auto (Recommended)</option>
+                <option value="cuda">NVIDIA CUDA</option>
+                <option value="vulkan">Vulkan (AMD / Intel / NVIDIA)</option>
+                <option value="metal">Apple Metal</option>
+                <option value="cpu">CPU Fallback</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="wizSelModelProfile">Vision Model Profile</label>
+              <select id="wizSelModelProfile" class="select-input full-width"></select>
+            </div>
+          </div>
+          <div id="wizDownloadProgressWrap" class="ai-progress-wrap hidden">
+            <div class="job-bar-header">
+              <span id="wizDownloadLabel" class="job-label">Downloading...</span>
+              <span id="wizDownloadPct" class="job-pct">0%</span>
+            </div>
+            <div class="job-track">
+              <div id="wizDownloadFill" class="job-fill" style="width: 0%"></div>
+            </div>
+            <div id="wizDownloadMsg" class="job-msg"></div>
+          </div>
+        </div>
+        <div id="wizError" class="error-text hidden"></div>
+        <div class="modal-actions ai-modal-actions">
+          <div style="display:flex;gap:6px;">
+            <button id="btnWizSkip" class="btn btn-ghost" type="button">Skip AI For Now</button>
+            <button id="btnWizExternal" class="btn btn-secondary" type="button">Use External API&hellip;</button>
+          </div>
+          <button id="btnWizDownload" class="btn btn-primary" type="button">Download Runtime &amp; Model</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reusable Confirmation Modal -->
+  <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="confirmModalTitle">Confirm Action</h3>
+        <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="confirmModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmModalBody" class="confirm-body-text"></p>
+        <div class="modal-actions">
+          <button id="btnConfirmCancel" class="btn btn-ghost" type="button" data-close="confirmModal">Cancel</button>
+          <button id="btnConfirmProceed" class="btn btn-primary" type="button">Continue</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,297 @@
+"""EXIF, TIFF IFD, and XMP provenance writer with ExifTool + pure-Python fallback."""
+
+from __future__ import annotations
+
+import html
+import re
+import shutil
+import struct
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+
+from scansieve import __version__
+
+_FULL_ISO_DATE_RE = re.compile(
+    r"^\s*(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(\d{2}):(\d{2}):(\d{2}))?\s*$"
+)
+_PARTIAL_ISO_DATE_RE = re.compile(r"^\s*(\d{4})(?:-(\d{2}))?\s*$")
+_EXIF_IFD_TAG = 34665
+_EXIF_DATETIME_ORIGINAL = 36867
+_EXIF_CREATE_DATE = 36868
+_EXIF_USER_COMMENT = 37510
+
+
+@dataclass(frozen=True, slots=True)
+class FrameExportMetadata:
+    """Standardized provenance and date metadata written to exported masters & viewing copies."""
+
+    date_iso: str | None = None
+    scan_datetime: str | None = None
+    scanner_make: str | None = None
+    scanner_model: str | None = None
+    scanner_software: str | None = None
+    source_rel_path: str = ""
+    frame_index: int = 0
+    frame_count: int = 1
+    is_multiframe: bool = False
+    dpi_x: float | None = None
+    dpi_y: float | None = None
+    record_source_provenance: bool = True
+
+
+def find_exiftool() -> str | None:
+    """Locate exiftool on PATH when installed."""
+    return shutil.which("exiftool")
+
+
+def format_exif_datetime(raw_iso: str | None, *, default_time: str = "12:00:00") -> str | None:
+    """Convert full YYYY-MM-DD[THH:MM:SS] into EXIF 'YYYY:MM:DD HH:MM:SS' format."""
+    if not raw_iso or not raw_iso.strip():
+        return None
+    m = _FULL_ISO_DATE_RE.match(raw_iso)
+    if not m:
+        return None
+    year, month, day, hh, mm, ss = m.groups()
+    if hh is not None and mm is not None and ss is not None:
+        return f"{year}:{month}:{day} {hh}:{mm}:{ss}"
+    return f"{year}:{month}:{day} {default_time}"
+
+
+def build_software_string(scanner_software: str | None) -> str:
+    """Append ScanSieve version to original scanner software without erasing provenance."""
+    tag = f"ScanSieve {__version__}"
+    clean = (scanner_software or "").strip()
+    if not clean:
+        return tag
+    if tag.lower() in clean.lower():
+        return clean
+    if "scansieve" in clean.lower():
+        return clean
+    return f"{clean}; {tag}"
+
+
+def build_provenance_comment(meta: FrameExportMetadata) -> str | None:
+    """Build archival traceability string recording source relative path and frame index."""
+    if not meta.record_source_provenance:
+        return None
+    rel = meta.source_rel_path.replace("\\", "/").strip()
+    if not rel:
+        return f"ScanSieve {__version__} frame={meta.frame_index + 1}"
+    return f"ScanSieve source={rel}#frame={meta.frame_index + 1}"
+
+
+def build_xmp_packet(meta: FrameExportMetadata) -> bytes:
+    """Build a compact UTF-8 XMP RDF packet preserving scan timestamp and source provenance."""
+    attrs: list[str] = []
+    software = build_software_string(meta.scanner_software)
+    attrs.append(f'xmp:CreatorTool="{html.escape(software, quote=True)}"')
+    if meta.scan_datetime and meta.scan_datetime.strip():
+        attrs.append(f'xmp:CreateDate="{html.escape(meta.scan_datetime.strip(), quote=True)}"')
+    if meta.date_iso and meta.date_iso.strip():
+        clean_photo_date = meta.date_iso.strip()
+        attrs.append(f'photoshop:DateCreated="{html.escape(clean_photo_date, quote=True)}"')
+        attrs.append(f'scansieve:PhotoDate="{html.escape(clean_photo_date, quote=True)}"')
+    if meta.scanner_make:
+        attrs.append(f'tiff:Make="{html.escape(meta.scanner_make.strip(), quote=True)}"')
+    if meta.scanner_model:
+        attrs.append(f'tiff:Model="{html.escape(meta.scanner_model.strip(), quote=True)}"')
+
+    extra_elems: list[str] = []
+    if meta.record_source_provenance:
+        prov = build_provenance_comment(meta)
+        if prov:
+            extra_elems.append(f"<dc:source>{html.escape(prov)}</dc:source>")
+        extra_elems.append(
+            f"<scansieve:SourceRelPath>{html.escape(meta.source_rel_path.replace(chr(92), '/'))}</scansieve:SourceRelPath>"
+        )
+        extra_elems.append(f"<scansieve:FrameIndex>{int(meta.frame_index)}</scansieve:FrameIndex>")
+
+    body_xml = "".join(extra_elems)
+    packet = (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" '
+        'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+        'xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" '
+        'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:scansieve="https://scansieve.org/ns/1.0/" '
+        + " ".join(attrs)
+        + (f">{body_xml}</rdf:Description>" if body_xml else "/>")
+        + "</rdf:RDF>"
+        "</x:xmpmeta>"
+        '<?xpacket end="w"?>'
+    )
+    return packet.encode("utf-8")
+
+
+def build_pillow_exif_bytes(meta: FrameExportMetadata) -> bytes:
+    """Build standard EXIF bytes for JPEG/AVIF/WebP viewing copies using Pillow."""
+    exif = Image.Exif()
+    if meta.scanner_make:
+        exif[271] = meta.scanner_make.strip()
+    if meta.scanner_model:
+        exif[272] = meta.scanner_model.strip()
+    exif[305] = build_software_string(meta.scanner_software)
+
+    scan_dt_exif = format_exif_datetime(meta.scan_datetime, default_time="12:00:00")
+    if scan_dt_exif:
+        exif[306] = scan_dt_exif
+
+    exif_ifd = exif.get_ifd(0x8769)
+    photo_dt_exif = format_exif_datetime(meta.date_iso, default_time="12:00:00")
+    if photo_dt_exif:
+        exif_ifd[_EXIF_DATETIME_ORIGINAL] = photo_dt_exif
+    if scan_dt_exif:
+        exif_ifd[_EXIF_CREATE_DATE] = scan_dt_exif
+
+    prov = build_provenance_comment(meta)
+    if prov:
+        exif_ifd[_EXIF_USER_COMMENT] = b"ASCII\x00\x00\x00" + prov.encode("ascii", errors="replace")
+
+    return exif.tobytes()
+
+
+def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
+    """Pure-Python classic little-endian TIFF ExifIFD appender (Tag 34665)."""
+    photo_dt_exif = format_exif_datetime(meta.date_iso, default_time="12:00:00")
+    scan_dt_exif = format_exif_datetime(meta.scan_datetime, default_time="12:00:00")
+    prov = build_provenance_comment(meta)
+
+    exif_entries: list[tuple[int, int, int, bytes]] = []
+    if photo_dt_exif:
+        val = photo_dt_exif.encode("ascii") + b"\x00"
+        exif_entries.append((_EXIF_DATETIME_ORIGINAL, 2, len(val), val))
+    if scan_dt_exif:
+        val = scan_dt_exif.encode("ascii") + b"\x00"
+        exif_entries.append((_EXIF_CREATE_DATE, 2, len(val), val))
+    if prov:
+        val = b"ASCII\x00\x00\x00" + prov.encode("ascii", errors="replace")
+        exif_entries.append((_EXIF_USER_COMMENT, 7, len(val), val))
+
+    if not exif_entries:
+        return False
+
+    raw = bytearray(tiff_path.read_bytes())
+    # Only patch classic little-endian TIFF (standard output of tifffile.imwrite)
+    if len(raw) < 16 or raw[:4] != b"II\x2a\x00":
+        return False
+
+    ifd0_off = struct.unpack_from("<I", raw, 4)[0]
+    if ifd0_off + 2 > len(raw):
+        return False
+    entry_count = struct.unpack_from("<H", raw, ifd0_off)[0]
+    ifd0_end = ifd0_off + 2 + entry_count * 12 + 4
+    if ifd0_end > len(raw):
+        return False
+
+    existing_entries: list[tuple[int, bytes]] = []
+    for i in range(entry_count):
+        e = bytes(raw[ifd0_off + 2 + i * 12 : ifd0_off + 2 + (i + 1) * 12])
+        tag_id = struct.unpack_from("<H", e, 0)[0]
+        if tag_id != _EXIF_IFD_TAG:
+            existing_entries.append((tag_id, e))
+    next_ifd = struct.unpack_from("<I", raw, ifd0_off + 2 + entry_count * 12)[0]
+
+    # Guard against exceeding 32-bit classic TIFF offsets
+    if len(raw) > 0xFFFF0000:
+        return False
+
+    if len(raw) % 2:
+        raw.append(0)
+    exif_ifd_off = len(raw)
+    exif_entries.sort(key=lambda item: item[0])
+    val_cursor = exif_ifd_off + 2 + len(exif_entries) * 12 + 4
+
+    exif_block = bytearray(struct.pack("<H", len(exif_entries)))
+    exif_values = bytearray()
+    for tag_id, field_type, count, payload in exif_entries:
+        if len(payload) <= 4:
+            padded4 = payload.ljust(4, b"\x00")
+            exif_block.extend(struct.pack("<HHI", tag_id, field_type, count) + padded4)
+        else:
+            exif_block.extend(
+                struct.pack("<HHII", tag_id, field_type, count, val_cursor + len(exif_values))
+            )
+            exif_values.extend(payload)
+            if len(exif_values) % 2:
+                exif_values.append(0)
+    exif_block.extend(struct.pack("<I", 0))
+    raw.extend(exif_block)
+    raw.extend(exif_values)
+
+    if len(raw) % 2:
+        raw.append(0)
+    new_ifd0_off = len(raw)
+    existing_entries.append((_EXIF_IFD_TAG, struct.pack("<HHII", _EXIF_IFD_TAG, 4, 1, exif_ifd_off)))
+    existing_entries.sort(key=lambda item: item[0])
+
+    raw.extend(struct.pack("<H", len(existing_entries)))
+    for _, entry_bytes in existing_entries:
+        raw.extend(entry_bytes)
+    raw.extend(struct.pack("<I", next_ifd))
+    struct.pack_into("<I", raw, 4, new_ifd0_off)
+
+    tiff_path.write_bytes(bytes(raw))
+    return True
+
+
+def apply_exiftool_metadata(target_path: Path, meta: FrameExportMetadata, exiftool_bin: str) -> None:
+    """Run exiftool on a staged output file for Lightroom/Immich/DigiKam compatibility."""
+    args: list[str] = [
+        exiftool_bin,
+        "-overwrite_original",
+        "-q",
+        "-q",
+        "-charset",
+        "utf8",
+    ]
+
+    photo_raw = meta.date_iso.strip() if meta.date_iso and meta.date_iso.strip() else None
+    if photo_raw:
+        photo_dt = format_exif_datetime(photo_raw, default_time="12:00:00")
+        if photo_dt:
+            args.append(f"-EXIF:DateTimeOriginal={photo_dt}")
+        else:
+            pm = _PARTIAL_ISO_DATE_RE.match(photo_raw)
+            if pm:
+                y_part, m_part = pm.groups()
+                partial_exif = f"{y_part}:{m_part}" if m_part else y_part
+                args.append(f"-EXIF:DateTimeOriginal={partial_exif}")
+            else:
+                args.append(f"-EXIF:DateTimeOriginal={photo_raw}")
+        args.append(f"-XMP-photoshop:DateCreated={photo_raw}")
+
+    if meta.scan_datetime and meta.scan_datetime.strip():
+        scan_clean = meta.scan_datetime.strip()
+        scan_exif = format_exif_datetime(scan_clean, default_time="12:00:00")
+        if scan_exif:
+            args.append(f"-EXIF:CreateDate={scan_exif}")
+        args.append(f"-XMP-xmp:CreateDate={scan_clean}")
+
+    if meta.scanner_make:
+        args.append(f"-Make={meta.scanner_make.strip()}")
+    if meta.scanner_model:
+        args.append(f"-Model={meta.scanner_model.strip()}")
+    args.append(f"-Software={build_software_string(meta.scanner_software)}")
+
+    prov = build_provenance_comment(meta)
+    if prov:
+        args.append(f"-EXIF:UserComment={prov}")
+        args.append(f"-XMP-dc:Source={prov}")
+
+    args.append(str(target_path))
+    proc = subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        raise RuntimeError(f"exiftool failed on {target_path.name}: {err}")

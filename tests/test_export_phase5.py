@@ -1,0 +1,485 @@
+"""Phase 5 integration tests: 16-bit archival export, ICC/EXIF provenance, routing, and retry."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+import tifffile
+from PIL import Image, ImageCms, features
+from typer.testing import CliRunner
+
+from scansieve.cli import app
+from scansieve.config import get_app_paths
+from scansieve.db.repository import CatalogRepository
+from scansieve.db.scanner import scan_root
+from scansieve.export.metadata import (
+    FrameExportMetadata,
+    apply_exiftool_metadata,
+    build_software_string,
+    build_xmp_packet,
+    format_exif_datetime,
+)
+from scansieve.export.profile import ExportProfile
+from scansieve.export.runner import retry_export_run, run_export
+from scansieve.imaging.analyze import analyze_catalog_geometry
+from scansieve.imaging.geometry import FrameGeometry
+from scansieve.imaging.pipeline import FrameRecipe, render_frame
+from tests.test_geometry import _make_textured_scene
+from tests.test_loader import build_synthetic_adobe_rgb_icc, write_nikon_subifd_nef
+from tests.test_web_server import _http_json, _wait_for_jobs_idle, running_server
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _make_bordered_u16(w: int = 360, h: int = 240, *, seed: int = 11) -> np.ndarray:
+    scene = _make_textured_scene(h - 32, w - 32, seed=seed)
+    canvas = np.zeros((h, w, 3), dtype=np.float32)
+    canvas[16 : h - 16, 16 : w - 16] = scene
+    return np.clip(np.round(canvas * 65535.0), 0, 65535).astype(np.uint16)
+
+
+def test_export_16bit_zstd_icc_and_viewing_exif(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCANSIEVE_EXPORT_INPROCESS", "1")
+    src_root = tmp_path / "scans"
+    (src_root / "Roll01").mkdir(parents=True)
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "exports"
+
+    icc_bytes = build_synthetic_adobe_rgb_icc("Nikon Adobe RGB 4.0.0.3000")
+    nef_path = src_root / "Roll01" / "coolscan_001.nef"
+    full_u16 = _make_bordered_u16(360, 240, seed=42)
+    write_nikon_subifd_nef(nef_path, full_u16, icc_bytes)
+    orig_sha = _sha256_file(nef_path)
+
+    paths = get_app_paths(data_dir)
+    scan_root(src_root, paths=paths, workers=1)
+    analyze_catalog_geometry(paths=paths, workers=1)
+
+    repo = CatalogRepository(paths.db_path)
+    frames, total = repo.list_frames()
+    assert total == 1
+    frame_id = int(frames[0]["id"])
+
+    # Use identity-like recipe on geometry_only_master to verify exact pixel identity under ZSTD
+    recipe = FrameRecipe(auto_levels=False, exposure_ev=0.0, contrast=0.0, saturation=0.0)
+    repo.update_frame(
+        frame_id,
+        {
+            "status": "approved",
+            "date_iso": "1998-07-14",
+            "date_source": "manual",
+            "rotation_deg": 90,
+            "recipe_json": recipe.model_dump_json(),
+        },
+    )
+
+    profile = ExportProfile(
+        scope="approved",
+        export_masters=True,
+        master_mode="geometry_only_master",
+        master_compression="zstd",
+        export_viewing=True,
+        viewing_format="jpeg",
+        viewing_quality=92,
+    )
+    summary = run_export(out_dir, profile, paths=paths, workers=1, use_exiftool=False)
+    assert summary.status == "completed"
+    assert summary.completed_items == 1
+    assert summary.failed_items == 0
+
+    master_tif = out_dir / "1998" / "1998-07" / "coolscan_001.tif"
+    viewing_jpg = out_dir / "1998" / "1998-07" / "coolscan_001.jpg"
+    assert master_tif.is_file()
+    assert viewing_jpg.is_file()
+
+    # (a) 16-bit uint16 preservation + embedded ICC byte equality + DPI + TIFF provenance
+    with tifffile.TiffFile(master_tif) as tif:
+        page = tif.pages[0]
+        assert page.compression == tifffile.COMPRESSION.ZSTD
+        assert page.bitspersample == 16
+        assert page.samplesperpixel == 3
+        assert page.tags["InterColorProfile"].value == icc_bytes
+        assert page.tags["Make"].value == "Nikon"
+        assert page.tags["Model"].value == "Nikon SUPER COOLSCAN 5000 ED"
+        assert page.tags["Software"].value == build_software_string("Nikon Scan 4.0.3 W")
+        assert page.tags["XResolution"].value == (4000, 1)
+        exif_ifd = page.tags["ExifTag"].value
+        assert exif_ifd["DateTimeOriginal"] == "1998:07:14 12:00:00"
+        assert exif_ifd["DateTimeDigitized"] == "2015:08:05 19:40:44"
+        decoded_master = page.asarray()
+
+    assert decoded_master.dtype == np.uint16
+
+    # (b) ZSTD compression achieves exact lossless pixel identity against pipeline render_frame
+    detail = repo.get_frame_detail(frame_id)
+    assert detail is not None
+    geom = FrameGeometry(
+        frame_index=0,
+        crop_x=detail["crop_x"],
+        crop_y=detail["crop_y"],
+        crop_w=detail["crop_w"],
+        crop_h=detail["crop_h"],
+        deskew_deg=detail["deskew_deg"],
+        rotation_deg=detail["rotation_deg"],
+    )
+    expected_u16 = render_frame(full_u16, geom, recipe, is_bw=False)
+    assert np.array_equal(decoded_master, expected_u16)
+
+    # (c) Viewing JPEG is 8-bit sRGB with valid DateTimeOriginal EXIF tag
+    with Image.open(viewing_jpg) as im:
+        assert im.mode == "RGB"
+        assert im.size == (decoded_master.shape[1], decoded_master.shape[0])
+        view_icc = im.info.get("icc_profile")
+        assert view_icc is not None
+        desc = ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(view_icc)))
+        assert "srgb" in desc.lower()
+        exif = im.getexif()
+        assert exif[271] == "Nikon"
+        assert "ScanSieve" in exif[305]
+        sub_exif = exif.get_ifd(0x8769)
+        assert sub_exif[36867] == "1998:07:14 12:00:00"
+        assert sub_exif[36868] == "2015:08:05 19:40:44"
+
+    # Strict read-only source invariant
+    assert _sha256_file(nef_path) == orig_sha
+
+
+def test_folder_routing_multiframe_undated_and_collisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCANSIEVE_EXPORT_INPROCESS", "1")
+    src_root = tmp_path / "scans"
+    (src_root / "RollA").mkdir(parents=True)
+    (src_root / "RollB").mkdir(parents=True)
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "exports"
+
+    img_u16 = _make_bordered_u16(240, 180, seed=7)
+    tifffile.imwrite(src_root / "RollA" / "frame.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(src_root / "RollB" / "frame.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(src_root / "RollB" / "undated.tif", img_u16, photometric="rgb", metadata=None)
+
+    paths = get_app_paths(data_dir)
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+
+    # Add a second virtual frame onto RollB/undated.tif so it becomes multiframe (dated)
+    frames, _ = repo.list_frames()
+    by_rel = {f["rel_path"]: f for f in frames}
+    undated_id = int(by_rel["RollB/undated.tif"]["id"])
+    # Make RollA/frame.tif and RollB/frame.tif both dated 2001-05-06 -> collision test!
+    repo.update_frame(int(by_rel["RollA/frame.tif"]["id"]), {"status": "approved", "date_iso": "2001-05-06"})
+    repo.update_frame(int(by_rel["RollB/frame.tif"]["id"]), {"status": "approved", "date_iso": "2001-05-06"})
+    # Make RollB/undated.tif stay undated and single-frame
+    repo.update_frame(undated_id, {"status": "approved"})
+
+    # Also test multiframe dated strip
+    strip_path = src_root / "RollA" / "strip.tif"
+    tifffile.imwrite(strip_path, img_u16, photometric="rgb", metadata=None)
+    scan_root(src_root, paths=paths, workers=1)
+    frames2, _ = repo.list_frames()
+    strip_frame = next(f for f in frames2 if f["rel_path"] == "RollA/strip.tif")
+    repo.update_frame(int(strip_frame["id"]), {"status": "approved", "date_iso": "2001-05-06"})
+    f2_detail = repo.add_virtual_frame(
+        int(strip_frame["source_file_id"]),
+        crop_x=0.5,
+        crop_y=0.0,
+        crop_w=0.5,
+        crop_h=1.0,
+    )
+    repo.update_frame(int(f2_detail["id"]), {"status": "approved", "date_iso": "2001-05-06"})
+
+    profile = ExportProfile(
+        scope="approved",
+        export_masters=True,
+        master_compression="adobe_deflate",
+        export_viewing=True,
+        viewing_format="webp",
+        viewing_max_edge=160,
+    )
+    summary = run_export(out_dir, profile, paths=paths, workers=1, use_exiftool=False)
+    assert summary.status == "completed"
+    assert summary.total_items == 5
+
+    # Dated single frames with collision -> frame.tif & frame_2.tif
+    assert (out_dir / "2001" / "2001-05" / "frame.tif").is_file()
+    assert (out_dir / "2001" / "2001-05" / "frame.webp").is_file()
+    assert (out_dir / "2001" / "2001-05" / "frame_2.tif").is_file()
+    assert (out_dir / "2001" / "2001-05" / "frame_2.webp").is_file()
+
+    # Multi-frame dated -> _f01 and _f02
+    assert (out_dir / "2001" / "2001-05" / "strip_f01.tif").is_file()
+    assert (out_dir / "2001" / "2001-05" / "strip_f02.tif").is_file()
+
+    # Undated routing -> Undated/{rel_dir}/{stem}
+    assert (out_dir / "Undated" / "RollB" / "undated.tif").is_file()
+    assert (out_dir / "Undated" / "RollB" / "undated.webp").is_file()
+
+    # Check viewing max edge resize worked
+    with Image.open(out_dir / "2001" / "2001-05" / "frame.webp") as im:
+        assert max(im.size) <= 160
+
+
+def test_resumable_export_retry_without_reexporting_done_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCANSIEVE_EXPORT_INPROCESS", "1")
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "exports"
+
+    img_u16 = _make_bordered_u16(200, 150, seed=3)
+    f1 = src_root / "ok_01.tif"
+    f2 = src_root / "flaky_02.tif"
+    tifffile.imwrite(f1, img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(f2, img_u16, photometric="rgb", metadata=None)
+
+    paths = get_app_paths(data_dir)
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+    frames, _ = repo.list_frames()
+    for fr in frames:
+        repo.update_frame(int(fr["id"]), {"status": "approved", "date_iso": "1999-12-31"})
+
+    # Simulate f2 temporarily missing/unmounted during export
+    hidden_f2 = tmp_path / "hidden_flaky_02.tif"
+    f2.replace(hidden_f2)
+
+    profile = ExportProfile(scope="approved", export_masters=True, export_viewing=True)
+    partial_summary = run_export(out_dir, profile, paths=paths, workers=1, use_exiftool=False)
+    assert partial_summary.status == "partial"
+    assert partial_summary.completed_items == 1
+    assert partial_summary.failed_items == 1
+
+    ok_master = out_dir / "1999" / "1999-12" / "ok_01.tif"
+    flaky_master = out_dir / "1999" / "1999-12" / "flaky_02.tif"
+    assert ok_master.is_file()
+    assert not flaky_master.exists()
+    # Ensure no orphaned .tmp files remain
+    assert not list((out_dir / "1999" / "1999-12").glob("*.tmp*"))
+
+    ok_mtime_before = ok_master.stat().st_mtime_ns
+    time.sleep(0.05)
+
+    # Restore f2 and retry via retry_export_run
+    hidden_f2.replace(f2)
+    retry_summary = retry_export_run(
+        partial_summary.run_id, paths=paths, workers=1, use_exiftool=False
+    )
+    assert retry_summary.status == "completed"
+    assert retry_summary.completed_items == 2
+    assert retry_summary.failed_items == 0
+    assert retry_summary.skipped_done == 1
+    assert flaky_master.is_file()
+    # Item 1 was NOT touched or re-exported
+    assert ok_master.stat().st_mtime_ns == ok_mtime_before
+
+    run_detail = repo.get_export_run(partial_summary.run_id, include_items=True)
+    assert run_detail is not None
+    by_rel = {it["rel_path"]: it for it in run_detail["items"]}
+    assert by_rel["ok_01.tif"]["retry_count"] == 0
+    assert by_rel["flaky_02.tif"]["retry_count"] == 1
+    assert by_rel["flaky_02.tif"]["status"] == "done"
+
+
+def test_cli_export_and_web_api_export_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCANSIEVE_EXPORT_INPROCESS", "1")
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    data_dir = tmp_path / "data"
+    cli_out = tmp_path / "cli_out"
+    web_out = tmp_path / "web_out"
+
+    img_u16 = _make_bordered_u16(200, 150, seed=9)
+    tifffile.imwrite(src_root / "roll_01.tif", img_u16, photometric="rgb", metadata=None)
+
+    paths = get_app_paths(data_dir)
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+    frames, _ = repo.list_frames()
+    repo.update_frame(int(frames[0]["id"]), {"status": "approved", "date_iso": "2004-08-09"})
+
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        [
+            "export",
+            "--out",
+            str(cli_out),
+            "--scope",
+            "approved",
+            "--compression",
+            "zstd",
+            "--workers",
+            "1",
+            "--data-dir",
+            str(data_dir),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert (cli_out / "2004" / "2004-08" / "roll_01.tif").is_file()
+    assert (cli_out / "2004" / "2004-08" / "roll_01.jpg").is_file()
+
+    # Verify HTTP API endpoints for export settings, preview, run, and retry
+    with running_server(data_dir) as (_, port):
+        st, settings_data = _http_json(port, "GET", "/api/export/settings")
+        assert st == 200
+        assert settings_data["profile"]["master_compression"] == "adobe_deflate"
+
+        st, prev = _http_json(
+            port,
+            "POST",
+            "/api/export/preview",
+            body={
+                "destination_path": str(web_out),
+                "profile": {"scope": "approved", "export_masters": True, "export_viewing": True},
+            },
+        )
+        assert st == 200
+        assert prev["total_frames"] == 1
+        assert prev["samples"][0]["master_rel_path"] == "2004/2004-08/roll_01.tif"
+
+        st, started = _http_json(
+            port,
+            "POST",
+            "/api/exports",
+            body={
+                "destination_path": str(web_out),
+                "profile": {"scope": "approved", "export_masters": True, "export_viewing": True},
+                "workers": 1,
+            },
+        )
+        assert st == 202
+        run_id = started["run"]["id"]
+
+        _wait_for_jobs_idle(port)
+        st, run_detail = _http_json(port, "GET", f"/api/exports/{run_id}")
+        assert st == 200
+        assert run_detail["status"] == "completed"
+        assert run_detail["completed_items"] == 1
+        assert (web_out / "2004" / "2004-08" / "roll_01.tif").is_file()
+        assert (web_out / "2004" / "2004-08" / "roll_01.jpg").is_file()
+
+
+def test_metadata_helpers_and_exiftool_invocation(tmp_path: Path) -> None:
+    assert format_exif_datetime("1998-07-14") == "1998:07:14 12:00:00"
+    assert format_exif_datetime("2015-08-05T19:40:44") == "2015:08:05 19:40:44"
+    assert format_exif_datetime("1998-07") is None
+    assert "Nikon Scan 4.0.3 W; ScanSieve" in build_software_string("Nikon Scan 4.0.3 W")
+
+    target = tmp_path / "sample.jpg"
+    target.write_bytes(b"fake")
+    meta = FrameExportMetadata(
+        date_iso="1998-07-14",
+        scan_datetime="2015-08-05T19:40:44",
+        scanner_make="Nikon",
+        scanner_model="Coolscan 5000",
+        scanner_software="Nikon Scan 4.0.3 W",
+        source_rel_path="Roll01/scan_01.nef",
+        frame_index=0,
+    )
+    with patch("scansieve.export.metadata.subprocess.run") as mock_run:
+        mock_run.return_value.returncode = 0
+        apply_exiftool_metadata(target, meta, "exiftool")
+        cmd = mock_run.call_args[0][0]
+        assert cmd[0] == "exiftool"
+        assert "-EXIF:DateTimeOriginal=1998:07:14 12:00:00" in cmd
+        assert "-XMP-photoshop:DateCreated=1998-07-14" in cmd
+        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in cmd
+        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in cmd
+        assert not any(a.startswith("-XMP:DateCreated=") for a in cmd)
+        assert not any(a == "-XMP-photoshop:DateCreated=2015-08-05T19:40:44" for a in cmd)
+        assert any(a.startswith("-Software=Nikon Scan 4.0.3 W; ScanSieve") for a in cmd)
+        assert any(a.startswith("-EXIF:UserComment=ScanSieve source=Roll01/scan_01.nef#frame=1") for a in cmd)
+
+
+def test_partial_photo_date_and_scan_datetime_no_tag_collision(tmp_path: Path) -> None:
+    target = tmp_path / "partial_date.tif"
+    target.write_bytes(b"II*\x00")
+
+    # Partial YYYY-MM photo date alongside full scan digitization timestamp
+    meta_partial = FrameExportMetadata(
+        date_iso="1998-07",
+        scan_datetime="2015-08-05T19:40:44",
+        scanner_make="Nikon",
+        scanner_model="Coolscan 5000",
+        scanner_software="Nikon Scan 4.0.3 W",
+    )
+    xmp_partial = build_xmp_packet(meta_partial).decode("utf-8")
+    assert 'xmp:CreateDate="2015-08-05T19:40:44"' in xmp_partial
+    assert 'photoshop:DateCreated="1998-07"' in xmp_partial
+    assert 'scansieve:PhotoDate="1998-07"' in xmp_partial
+    assert 'photoshop:DateCreated="2015-08-05T19:40:44"' not in xmp_partial
+
+    with patch("scansieve.export.metadata.subprocess.run") as mock_run:
+        mock_run.return_value.returncode = 0
+        apply_exiftool_metadata(target, meta_partial, "exiftool")
+        cmd = mock_run.call_args[0][0]
+        assert "-EXIF:DateTimeOriginal=1998:07" in cmd
+        assert "-XMP-photoshop:DateCreated=1998-07" in cmd
+        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in cmd
+        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in cmd
+        assert len([a for a in cmd if a.startswith("-XMP-photoshop:DateCreated=")]) == 1
+        assert not any("DateCreated=2015-08-05" in a for a in cmd)
+
+    # Undated photo (date_iso=None) with scan_datetime must NOT populate photoshop:DateCreated or DateTimeOriginal
+    meta_undated = FrameExportMetadata(
+        date_iso=None,
+        scan_datetime="2015-08-05T19:40:44",
+    )
+    xmp_undated = build_xmp_packet(meta_undated).decode("utf-8")
+    assert 'xmp:CreateDate="2015-08-05T19:40:44"' in xmp_undated
+    assert "photoshop:DateCreated=" not in xmp_undated
+
+    with patch("scansieve.export.metadata.subprocess.run") as mock_run:
+        mock_run.return_value.returncode = 0
+        apply_exiftool_metadata(target, meta_undated, "exiftool")
+        cmd_undated = mock_run.call_args[0][0]
+        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in cmd_undated
+        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in cmd_undated
+        assert not any(a.startswith("-EXIF:DateTimeOriginal=") for a in cmd_undated)
+        assert not any("DateCreated=" in a for a in cmd_undated)
+
+
+def test_parallel_process_pool_export_and_avif(tmp_path: Path) -> None:
+    """Verify real ProcessPoolExecutor pickling/execution on Windows/macOS/Linux."""
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "pool_out"
+
+    for i in range(2):
+        img_u16 = _make_bordered_u16(180, 140, seed=20 + i)
+        tifffile.imwrite(src_root / f"shot_{i + 1}.tif", img_u16, photometric="rgb", metadata=None)
+
+    paths = get_app_paths(data_dir)
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+    frames, _ = repo.list_frames()
+    for fr in frames:
+        repo.update_frame(int(fr["id"]), {"status": "approved", "date_iso": "2006-03-15"})
+
+    profile = ExportProfile(
+        scope="approved",
+        export_masters=True,
+        master_compression="lzw",
+        export_viewing=True,
+        viewing_format="avif" if features.check("avif") else "jpeg",
+    )
+    summary = run_export(out_dir, profile, paths=paths, workers=2, use_exiftool=False)
+    assert summary.status == "completed"
+    assert summary.completed_items == 2
+    assert (out_dir / "2006" / "2006-03" / "shot_1.tif").is_file()
+    assert (out_dir / "2006" / "2006-03" / "shot_2.tif").is_file()
+

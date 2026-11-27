@@ -1,0 +1,467 @@
+"""Loopback HTTP server and REST API integration tests for Phase 3."""
+
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import numpy as np
+import pytest
+import tifffile
+from PIL import Image
+
+from scansieve.config import get_app_paths
+from scansieve.db.repository import CatalogRepository
+from scansieve.web.app import ScanSieveHTTPServer, create_server, is_valid_loopback_host
+from tests.test_analyze_cli import _write_stress_folder
+from tests.test_geometry import _make_textured_scene
+
+
+@contextmanager
+def running_server(data_dir: Path) -> Iterator[tuple[ScanSieveHTTPServer, int]]:
+    server = create_server(port=0, data_dir=data_dir)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        yield server, port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
+
+
+def _http_call(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: dict[str, Any] | None = None,
+    host_header: str | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    headers: dict[str, str] = {}
+    raw_body: bytes | None = None
+    if body is not None:
+        raw_body = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if host_header is not None:
+        headers["Host"] = host_header
+    try:
+        conn.request(method, path, body=raw_body, headers=headers)
+        resp = conn.getresponse()
+        data = resp.read()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_headers, data
+    finally:
+        conn.close()
+
+
+def _http_json(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: dict[str, Any] | None = None,
+    host_header: str | None = None,
+) -> tuple[int, Any]:
+    status, _, data = _http_call(port, method, path, body=body, host_header=host_header)
+    return status, json.loads(data.decode("utf-8"))
+
+
+def _wait_for_jobs_idle(port: int, timeout_s: float = 20.0) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        status, data = _http_json(port, "GET", "/api/jobs?limit=20")
+        assert status == 200
+        jobs = data["jobs"]
+        if jobs and data["active_count"] == 0:
+            # Give chained analyze_geometry job a brief moment if scan just completed
+            if jobs[0]["job_type"] == "scan" and jobs[0]["status"] == "completed":
+                time.sleep(0.15)
+                status2, data2 = _http_json(port, "GET", "/api/jobs?limit=20")
+                assert status2 == 200
+                if data2["active_count"] == 0:
+                    return data2["jobs"]
+            else:
+                return jobs
+        time.sleep(0.1)
+    raise AssertionError("Timed out waiting for background jobs to finish")
+
+
+def test_host_header_validation_and_static_serving(tmp_path: Path) -> None:
+    assert is_valid_loopback_host("127.0.0.1:8420") is True
+    assert is_valid_loopback_host("localhost:8420") is True
+    assert is_valid_loopback_host("[::1]:8420") is True
+    assert is_valid_loopback_host("localhost") is True
+    assert is_valid_loopback_host("evil.com:8420") is False
+    assert is_valid_loopback_host("localhost.evil.com:8420") is False
+    assert is_valid_loopback_host("192.168.1.25:8420") is False
+    assert is_valid_loopback_host(None) is False
+
+    # Server refuses non-loopback bind host
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        ScanSieveHTTPServer(("0.0.0.0", 0), paths=get_app_paths(tmp_path / "bad_bind"))
+
+    with running_server(tmp_path / "data") as (_, port):
+        # Allowed Host headers
+        for allowed in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"):
+            status, headers, body = _http_call(port, "GET", "/api/roots", host_header=allowed)
+            assert status == 200
+            assert "application/json" in headers["content-type"]
+            assert json.loads(body)["roots"] == []
+
+        # Rejected non-loopback Host headers
+        for bad_host in ("evil.com", "192.168.1.5:8420", "localhost.attacker.tld", "127.0.0.1:99999"):
+            status, data = _http_json(port, "GET", "/api/roots", host_header=bad_host)
+            assert status == 403
+            assert "non-loopback" in data["error"]
+
+        # Static HTML/CSS/JS serving & traversal protection
+        st_html, hdr_html, body_html = _http_call(port, "GET", "/")
+        assert st_html == 200
+        assert "text/html" in hdr_html["content-type"]
+        assert b"ScanSieve" in body_html
+        assert b"btnAnalyzeAi" in body_html
+        assert b"setupWizardModal" in body_html
+        assert b"confirmModal" in body_html
+
+        st_sum, sum_data = _http_json(port, "GET", "/api/summary")
+        assert st_sum == 200
+        assert sum_data["unanalyzed_geometry"] == 0
+        assert sum_data["crop_settings"]["aspect_mode"] == "keep"
+
+        st_cs_get, cs_get = _http_json(port, "GET", "/api/crop/settings")
+        assert st_cs_get == 200
+        assert cs_get["aspect_mode"] == "keep"
+
+        st_cs_set, cs_set = _http_json(
+            port, "POST", "/api/crop/settings", body={"aspect_mode": "3:2"}
+        )
+        assert st_cs_set == 200
+        assert cs_set["aspect_mode"] == "3:2"
+
+        st_cs_bad, _ = _http_json(
+            port, "POST", "/api/crop/settings", body={"aspect_mode": "invalid_ratio"}
+        )
+        assert st_cs_bad == 400
+
+        _http_json(port, "POST", "/api/crop/settings", body={"aspect_mode": "keep"})
+
+        st_js, hdr_js, _ = _http_call(port, "GET", "/app.js")
+        assert st_js == 200
+        assert "javascript" in hdr_js["content-type"]
+
+        st_css, hdr_css, _ = _http_call(port, "GET", "/styles.css")
+        assert st_css == 200
+        assert "text/css" in hdr_css["content-type"]
+
+        st_trav, _, _ = _http_call(port, "GET", "/../app.py")
+        assert st_trav == 404
+
+        st_cjs, _, body_cjs = _http_call(port, "GET", "/canvas.js")
+        assert st_cjs == 200
+        canvas_src = body_cjs.decode("utf-8")
+        assert "ctx.rotate((this.activeDeskewDeg * Math.PI) / 180);" in canvas_src
+        assert "-this.activeDeskewDeg" not in canvas_src
+
+
+def test_end_to_end_api_workflow(tmp_path: Path) -> None:
+    scans_dir = tmp_path / "scans"
+    _write_stress_folder(scans_dir)
+    # Add a second subfolder with 2 frames to verify folder filtering & exact folder date propagation
+    roll_b = scans_dir / "roll_b"
+    roll_b.mkdir()
+    for idx in range(2):
+        img = np.full((300, 450, 3), 1200, dtype=np.uint16)
+        img[20:280, 25:425] = _make_textured_scene(260, 400, seed=50 + idx)
+        tifffile.imwrite(roll_b / f"frame_{idx:02d}.tif", img, photometric="rgb", metadata=None)
+
+    data_dir = tmp_path / "data"
+    with running_server(data_dir) as (_, port):
+        # 1. POST /api/roots triggers background scan + geometry
+        st, post_root = _http_json(
+            port,
+            "POST",
+            "/api/roots",
+            body={"path": str(scans_dir), "label": "Stress Roll", "auto_analyze": True},
+        )
+        assert st == 202
+        scan_job_id = post_root["job"]["id"]
+        st_job, job_rec = _http_json(port, "GET", f"/api/jobs/{scan_job_id}")
+        assert st_job == 200
+        assert job_rec["job_type"] == "scan"
+
+        jobs = _wait_for_jobs_idle(port)
+        assert any(j["job_type"] == "scan" and j["status"] == "completed" for j in jobs)
+        assert any(j["job_type"] == "analyze_geometry" and j["status"] == "completed" for j in jobs)
+
+        # 2. Check roots + folder breakdown + smart filter counts
+        st_roots, roots_data = _http_json(port, "GET", "/api/roots")
+        assert st_roots == 200
+        assert len(roots_data["roots"]) == 1
+        root = roots_data["roots"][0]
+        assert root["label"] == "Stress Roll"
+        # 4 single frames + 4 strip frames + 2 roll_b frames = 10 total frames
+        assert root["frame_count"] == 10
+        assert {f["folder"] for f in root["folders"]} == {"", "roll_b"}
+
+        # 3. Filtering on GET /api/frames
+        _, all_frames = _http_json(port, "GET", "/api/frames?per_page=50")
+        assert all_frames["total"] == 10
+        assert all_frames["counts"]["bw"] >= 1
+        assert all_frames["counts"]["uninverted"] >= 1
+        assert all_frames["counts"]["multiframe"] == 4
+
+        _, bw_res = _http_json(port, "GET", "/api/frames?is_bw=true")
+        assert bw_res["total"] >= 1
+        assert all(item["is_bw"] is True for item in bw_res["items"])
+
+        _, neg_res = _http_json(port, "GET", "/api/frames?is_uninverted_neg=true")
+        assert neg_res["total"] >= 1
+        neg_frame = neg_res["items"][0]
+        assert neg_frame["recipe"]["invert_negative"] is True
+
+        _, multi_res = _http_json(port, "GET", "/api/frames?is_multiframe=true")
+        assert multi_res["total"] == 4
+
+        _, roll_b_res = _http_json(port, "GET", "/api/frames?folder=roll_b")
+        assert roll_b_res["total"] == 2
+        assert all(item["folder"] == "roll_b" for item in roll_b_res["items"])
+
+        # Pagination check
+        _, page1 = _http_json(port, "GET", "/api/frames?per_page=3&page=1")
+        _, page2 = _http_json(port, "GET", "/api/frames?per_page=3&page=2")
+        assert len(page1["items"]) == 3
+        assert len(page2["items"]) == 3
+        assert page1["total_pages"] == 4
+        assert page1["items"][0]["id"] != page2["items"][0]["id"]
+
+        # 4. GET /api/frames/{id} & PATCH /api/frames/{id}
+        daylight_frame = next(f for f in all_frames["items"] if f["filename"] == "01_daylight.NEF")
+        fid = daylight_frame["id"]
+        st_det, detail = _http_json(port, "GET", f"/api/frames/{fid}")
+        assert st_det == 200
+        assert detail["source"]["icc_name"] == "Nikon Adobe RGB 4.0.0.3000"
+
+        # Invalid rotation / date rejected with 400
+        bad_rot_st, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"rotation_deg": 45})
+        assert bad_rot_st == 400
+        bad_date_st, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"date_iso": "1998-99-99"})
+        assert bad_date_st == 400
+
+        # Valid PATCH persists crop, deskew, rotation, recipe, date, status, and clears needs_review
+        st_patch, patched = _http_json(
+            port,
+            "PATCH",
+            f"/api/frames/{fid}",
+            body={
+                "crop_x": 0.1,
+                "crop_y": 0.1,
+                "crop_w": 0.8,
+                "crop_h": 0.8,
+                "deskew_deg": 1.2,
+                "rotation_deg": 90,
+                "recipe": {"exposure_ev": 0.75, "contrast": 0.25},
+                "date_iso": "1998-07-14",
+                "status": "approved",
+                "clear_needs_review": True,
+            },
+        )
+        assert st_patch == 200
+        assert patched["crop_x"] == 0.1
+        assert patched["deskew_deg"] == 1.2
+        assert patched["rotation_deg"] == 90
+        assert patched["recipe"]["exposure_ev"] == 0.75
+        assert patched["date_iso"] == "1998-07-14"
+        assert patched["date_source"] == "manual"
+        assert patched["status"] == "approved"
+        assert patched["needs_review"] is False
+
+        # 5. Live before/after JPEG rendering & preview_recipe override
+        st_b, hdr_b, bytes_before = _http_call(port, "GET", f"/api/frames/{fid}/render?mode=before")
+        st_a, hdr_a, bytes_after = _http_call(port, "GET", f"/api/frames/{fid}/render?mode=after")
+        assert st_b == 200 and hdr_b["content-type"] == "image/jpeg"
+        assert st_a == 200 and hdr_a["content-type"] == "image/jpeg"
+
+        bright_recipe = quote(json.dumps({"exposure_ev": 2.2, "contrast": 0.4, "auto_levels": True}))
+        st_p, _, bytes_preview = _http_call(
+            port,
+            "GET",
+            f"/api/frames/{fid}/render?mode=after&preview_recipe={bright_recipe}",
+        )
+        assert st_p == 200
+        with Image.open(io.BytesIO(bytes_after)) as im_a, Image.open(io.BytesIO(bytes_preview)) as im_p:
+            arr_a = np.asarray(im_a, dtype=np.float32)
+            arr_p = np.asarray(im_p, dtype=np.float32)
+            assert arr_p.mean() > arr_a.mean() + 10.0
+
+        # Ensure preview_recipe did NOT mutate SQLite
+        _, after_preview_detail = _http_json(port, "GET", f"/api/frames/{fid}")
+        assert after_preview_detail["recipe"]["exposure_ev"] == 0.75
+
+        # Thumb & full source preview
+        st_th, hdr_th, thumb_bytes = _http_call(port, "GET", f"/api/frames/{fid}/thumb")
+        assert st_th == 200 and hdr_th["content-type"] == "image/jpeg"
+        with Image.open(io.BytesIO(thumb_bytes)) as im_th:
+            assert max(im_th.size) <= 400
+
+        st_sp, hdr_sp, src_preview_bytes = _http_call(
+            port, "GET", f"/api/sources/{detail['source_file_id']}/preview"
+        )
+        assert st_sp == 200 and hdr_sp["content-type"] == "image/jpeg"
+        assert len(src_preview_bytes) > 1000
+
+        # 6. Multi-frame add / delete virtual boxes
+        single_src_id = daylight_frame["source_file_id"]
+        # Deleting sole remaining frame must fail with 400
+        st_del_sole, _ = _http_json(port, "DELETE", f"/api/frames/{fid}")
+        assert st_del_sole == 400
+
+        # Add a second virtual frame box on the single source
+        st_add, added_res = _http_json(
+            port,
+            "POST",
+            f"/api/sources/{single_src_id}/frames",
+            body={"crop_x": 0.2, "crop_y": 0.2, "crop_w": 0.5, "crop_h": 0.5},
+        )
+        assert st_add == 201
+        new_frame_id = added_res["frame"]["id"]
+        assert len(added_res["frames"]) == 2
+        assert added_res["frame"]["is_multiframe"] is True
+
+        # Delete the added virtual frame -> back to 1 frame, is_multiframe == False
+        st_del, del_res = _http_json(port, "DELETE", f"/api/frames/{new_frame_id}")
+        assert st_del == 200
+        assert len(del_res["remaining_frames"]) == 1
+        assert del_res["remaining_frames"][0]["is_multiframe"] is False
+
+        # 7. Batch rotate, batch apply_recipe, and folder-level date propagation
+        roll_b_ids = [f["id"] for f in roll_b_res["items"]]
+        st_rot, rot_res = _http_json(
+            port,
+            "POST",
+            "/api/frames/batch",
+            body={"action": "rotate", "frame_ids": roll_b_ids, "delta_deg": 90},
+        )
+        assert st_rot == 200 and rot_res["updated_count"] == 2
+
+        st_rec, rec_res = _http_json(
+            port,
+            "POST",
+            "/api/frames/batch",
+            body={"action": "apply_recipe", "frame_ids": roll_b_ids, "source_frame_id": fid},
+        )
+        assert st_rec == 200 and rec_res["updated_count"] == 2
+
+        st_date, date_res = _http_json(
+            port,
+            "POST",
+            "/api/frames/batch",
+            body={
+                "action": "propagate_date",
+                "root_id": root["id"],
+                "folder": "roll_b",
+                "exact_folder": True,
+                "date_iso": "1999-12-31",
+            },
+        )
+        assert st_date == 200 and date_res["updated_count"] == 2
+
+        # Verify SQLite state for roll_b vs root-level undated frames
+        repo = CatalogRepository(get_app_paths(data_dir).db_path)
+        for rb_id in roll_b_ids:
+            rb_det = repo.get_frame_detail(rb_id)
+            assert rb_det is not None
+            assert rb_det["rotation_deg"] == 90
+            assert rb_det["recipe"]["exposure_ev"] == 0.75
+            assert rb_det["date_iso"] == "1999-12-31"
+            assert rb_det["date_source"] == "roll_propagated"
+
+        _, undated_res = _http_json(port, "GET", "/api/frames?date_state=undated")
+        # 10 total - 1 daylight - 2 roll_b = 7 undated frames remain untouched
+        assert undated_res["total"] == 7
+
+        _, dated_res = _http_json(port, "GET", "/api/frames?date_state=dated")
+        assert dated_res["total"] == 3
+
+        # 8. Test auto_resplit on the multi-frame strip source
+        strip_frame = next(f for f in all_frames["items"] if f["filename"] == "05_flatbed_strip.tif")
+        st_resplit, resplit_res = _http_json(
+            port,
+            "POST",
+            f"/api/sources/{strip_frame['source_file_id']}/frames",
+            body={"action": "auto_resplit", "force_split": True},
+        )
+        assert st_resplit == 200
+        assert resplit_res["is_multiframe"] is True
+        assert len(resplit_res["frames"]) == 4
+
+        # 9. Test ambiguous date filter
+        st_amb, amb_patched = _http_json(
+            port,
+            "PATCH",
+            f"/api/frames/{fid}",
+            body={"date_iso": "1998-07-04", "date_ambiguous": True},
+        )
+        assert st_amb == 200 and amb_patched["date_ambiguous"] is True
+        _, amb_res = _http_json(port, "GET", "/api/frames?date_state=ambiguous")
+        assert amb_res["total"] == 1
+        assert amb_res["items"][0]["id"] == fid
+
+
+def test_fs_roots_and_list_endpoints(tmp_path: Path) -> None:
+    sub_a = tmp_path / "AlphaRoll"
+    sub_b = tmp_path / "BetaRoll"
+    sub_a.mkdir()
+    sub_b.mkdir()
+    (tmp_path / "sample.tif").write_bytes(b"II*\x00")
+    (tmp_path / "notes.txt").write_text("ignore", encoding="utf-8")
+
+    with running_server(tmp_path / "data") as (_, port):
+        st_roots, roots_data = _http_json(port, "GET", "/api/fs/roots")
+        assert st_roots == 200
+        assert len(roots_data["items"]) >= 1
+
+        st_list, list_data = _http_json(
+            port,
+            "GET",
+            f"/api/fs/list?path={quote(str(tmp_path))}",
+        )
+        assert st_list == 200
+        assert list_data["scan_file_count"] == 1
+        assert [it["name"] for it in list_data["items"]] == ["AlphaRoll", "BetaRoll", "data"]
+
+        st_bad, _ = _http_json(
+            port,
+            "GET",
+            f"/api/fs/list?path={quote(str(tmp_path / 'does_not_exist'))}",
+        )
+        assert st_bad == 400
+
+        st_mk, mk_data = _http_json(
+            port,
+            "POST",
+            "/api/fs/mkdir",
+            body={"parent_path": str(tmp_path), "name": "ExportsNew"},
+        )
+        assert st_mk == 201
+        assert (tmp_path / "ExportsNew").is_dir()
+        assert mk_data["name"] == "ExportsNew"
+
+        st_mk_bad, _ = _http_json(
+            port,
+            "POST",
+            "/api/fs/mkdir",
+            body={"parent_path": str(tmp_path), "name": "../escape"},
+        )
+        assert st_mk_bad == 400
+

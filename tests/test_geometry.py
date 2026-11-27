@@ -1,0 +1,203 @@
+"""Tests for single-frame border crop, deskew, dark-frame protection, and multi-frame splitting."""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from scansieve.imaging.geometry import (
+    LOW_CROP_CONFIDENCE_REASON,
+    FrameGeometry,
+    detect_multiframe_layout,
+    detect_single_frame_crop,
+)
+from scansieve.imaging.pipeline import FrameRecipe, render_frame
+
+
+def _make_textured_scene(h: int, w: int, seed: int = 42) -> np.ndarray:
+    """Create a rich, realistic uint16 synthetic scene (gradient + texture + color variation)."""
+    rng = np.random.default_rng(seed)
+    yy = np.linspace(0.25, 0.85, h, dtype=np.float32)[:, None]
+    xx = np.linspace(0.20, 0.80, w, dtype=np.float32)[None, :]
+    r = np.clip(0.55 * yy + 0.30 * xx + 0.08 * np.sin(xx * 20.0), 0.10, 0.92)
+    g = np.clip(0.45 * xx + 0.25 * (1.0 - yy) + 0.12 * np.cos(yy * 18.0), 0.12, 0.90)
+    b = np.clip(0.65 * (1.0 - xx) + 0.20 * yy, 0.10, 0.88)
+    noise = rng.normal(0.0, 0.03, size=(h, w, 3)).astype(np.float32)
+    rgb = np.clip(np.stack([r, g, b], axis=-1) + noise, 0.05, 0.95)
+    return (rgb * 65535.0).astype(np.uint16)
+
+
+def test_single_frame_dark_rebate_crop_and_inset() -> None:
+    h, w = 600, 900
+    canvas = np.full((h, w, 3), 1200, dtype=np.uint16)  # ~0.018 dark rebate
+    bx, by = 45, 30  # 5% left/right, 5% top/bottom
+    scene = _make_textured_scene(h - 2 * by, w - 2 * bx)
+    canvas[by : h - by, bx : w - bx] = scene
+
+    geom = detect_single_frame_crop(canvas)
+    assert geom.needs_review is False
+    assert geom.crop_confidence >= 0.75
+    assert LOW_CROP_CONFIDENCE_REASON not in geom.review_reasons
+
+    # Must crop slightly past 5% border due to 1.2% safety inset, leaving zero border pixels
+    assert 0.055 <= geom.crop_x <= 0.08
+    assert 0.055 <= geom.crop_y <= 0.08
+    assert 0.84 <= geom.crop_w <= 0.89
+    assert 0.84 <= geom.crop_h <= 0.89
+
+    rendered = render_frame(canvas, geom, FrameRecipe(auto_levels=False))
+    assert rendered.dtype == np.uint16
+    assert rendered.min() > 3000  # No dark rebate pixels survived
+
+
+def test_single_frame_white_scanner_border_crop() -> None:
+    h, w = 600, 900
+    canvas = np.full((h, w, 3), 63500, dtype=np.uint16)  # ~0.97 white scanner border
+    bx, by = 54, 36  # 6% border
+    canvas[by : h - by, bx : w - bx] = _make_textured_scene(h - 2 * by, w - 2 * bx, seed=7)
+
+    geom = detect_single_frame_crop(canvas)
+    assert geom.needs_review is False
+    assert geom.crop_confidence >= 0.75
+    assert 0.065 <= geom.crop_x <= 0.09
+    assert 0.065 <= geom.crop_y <= 0.09
+    assert 0.82 <= geom.crop_w <= 0.87
+    assert 0.82 <= geom.crop_h <= 0.87
+
+
+def test_tilted_frame_deskew_detection_and_straightening() -> None:
+    h, w = 600, 900
+    canvas = np.full((h, w, 3), 1000, dtype=np.uint16)
+    inner = _make_textured_scene(540, 820, seed=11)
+    canvas[30:570, 40:860] = inner
+
+    # Tilt the scan by -2.5 degrees inside the dark border
+    mat = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), -2.5, 1.0)
+    tilted = cv2.warpAffine(
+        canvas,
+        mat,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(1000, 1000, 1000),
+    )
+
+    geom = detect_single_frame_crop(tilted)
+    assert -5.0 <= geom.deskew_deg <= 5.0
+    assert abs(geom.deskew_deg - 2.5) < 0.7
+
+    rendered = render_frame(tilted, geom, FrameRecipe(auto_levels=False))
+    # Verify border-safe deskew left no black corner triangles inside the cropped frame
+    corners = [
+        rendered[0, 0].mean(),
+        rendered[0, -1].mean(),
+        rendered[-1, 0].mean(),
+        rendered[-1, -1].mean(),
+    ]
+    assert min(corners) > 3000
+
+
+def test_dark_night_shot_overcrop_protection() -> None:
+    h, w = 600, 900
+    # Night shot: very dark sky across top 40% and left 25%, lit street/windows in bottom-right
+    rng = np.random.default_rng(99)
+    night = np.full((h, w, 3), 1500, dtype=np.uint16)
+    night[int(h * 0.42) :, int(w * 0.28) :] = _make_textured_scene(
+        h - int(h * 0.42), w - int(w * 0.28), seed=99
+    )
+    # Add sparse pinpoint stars in the night sky
+    for _ in range(25):
+        sy = int(rng.integers(10, int(h * 0.38)))
+        sx = int(rng.integers(10, w - 10))
+        night[sy : sy + 2, sx : sx + 2] = 52000
+
+    geom = detect_single_frame_crop(night)
+    assert geom.crop_w >= 0.82
+    assert geom.crop_h >= 0.82
+    assert geom.crop_confidence < 0.6
+    assert geom.needs_review is True
+    assert LOW_CROP_CONFIDENCE_REASON in geom.review_reasons
+
+
+def test_multiframe_4_frame_flatbed_strip_split() -> None:
+    # Synthetic Epson-style 4-frame 35mm strip (2000 x 360) with dark film holder gutters
+    h, w = 360, 2000
+    strip = np.full((h, w, 3), 900, dtype=np.uint16)
+    frame_w = 420
+    frame_h = 280
+    y0 = 40
+    xs = [55, 535, 1015, 1495]
+    for idx, x0 in enumerate(xs):
+        strip[y0 : y0 + frame_h, x0 : x0 + frame_w] = _make_textured_scene(
+            frame_h, frame_w, seed=10 + idx
+        )
+
+    res = detect_multiframe_layout(strip)
+    assert res.is_multiframe is True
+    assert len(res.frames) == 4
+    assert [f.frame_index for f in res.frames] == [0, 1, 2, 3]
+    # Ordered left-to-right
+    centers_x = [f.crop_x + f.crop_w * 0.5 for f in res.frames]
+    assert centers_x == sorted(centers_x)
+    # Each frame has clean inner crop excluding dark gutters
+    for f in res.frames:
+        assert 0.16 <= f.crop_w <= 0.22
+        assert 0.65 <= f.crop_h <= 0.82
+        rendered = render_frame(strip, f, FrameRecipe(auto_levels=False))
+        assert rendered.min() > 2500
+
+
+def test_multiframe_2x2_grid_reading_order() -> None:
+    h, w = 800, 1200
+    sheet = np.full((h, w, 3), 1000, dtype=np.uint16)
+    positions = [(60, 50), (640, 50), (60, 430), (640, 430)]  # TL, TR, BL, BR
+    for idx, (x0, y0) in enumerate(positions):
+        sheet[y0 : y0 + 320, x0 : x0 + 500] = _make_textured_scene(320, 500, seed=50 + idx)
+
+    res = detect_multiframe_layout(sheet)
+    assert res.is_multiframe is True
+    assert len(res.frames) == 4
+    # Verify reading order: top row L->R, then bottom row L->R
+    f0, f1, f2, f3 = res.frames
+    assert f0.crop_y < f2.crop_y and f1.crop_y < f3.crop_y
+    assert f0.crop_x < f1.crop_x
+    assert f2.crop_x < f3.crop_x
+
+
+def test_single_frame_coolscan_with_dark_center_shadow_never_falsely_split() -> None:
+    # 3:2 single frame with thin border and a dark vertical shadow/tree down the middle
+    h, w = 600, 900
+    canvas = np.full((h, w, 3), 1100, dtype=np.uint16)
+    scene = _make_textured_scene(540, 840, seed=33)
+    # Dark vertical tree trunk (~7% wide) inside the scene
+    scene[:, 390:450] = 2200
+    canvas[30:570, 30:870] = scene
+
+    res = detect_multiframe_layout(canvas)
+    assert res.is_multiframe is False
+    assert len(res.frames) == 1
+
+
+def test_uninverted_negative_dark_sky_not_overcropped() -> None:
+    """Healthy dense sky in an uninverted negative (dark raw top region) must not be cropped off."""
+    h, w = 600, 900
+    rng = np.random.default_rng(77)
+    frame = _make_textured_scene(h, w, seed=77).astype(np.float32) / 65535.0
+    # Dense negative sky across top 16% (smooth dark gradient ~0.03..0.06 with film grain)
+    yy = np.linspace(0.032, 0.065, int(h * 0.16), dtype=np.float32)[:, None, None]
+    sky = np.clip(yy + rng.normal(0.0, 0.012, size=(int(h * 0.16), w, 3)).astype(np.float32), 0.01, 0.12)
+    frame[: int(h * 0.16), :, :] = sky
+    raw_u16 = (np.clip(frame, 0.0, 1.0) * 65535.0).astype(np.uint16)
+
+    geom = detect_single_frame_crop(raw_u16)
+    assert geom.crop_y <= 0.02
+    assert geom.crop_h >= 0.96
+
+
+def test_force_split_produces_multiple_frames() -> None:
+    h, w = 400, 900
+    canvas = _make_textured_scene(h, w, seed=77)
+    res = detect_multiframe_layout(canvas, force_split=True)
+    assert res.is_multiframe is True
+    assert len(res.frames) >= 2
+    assert isinstance(res.frames[0], FrameGeometry)
