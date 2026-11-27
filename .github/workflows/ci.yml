@@ -96,10 +96,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" dist-artifacts/* --clobber
+          if gh release view "${GITHUB_REF_NAME}" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist-artifacts/* --clobber -R "${{ github.repository }}"
           else
             gh release create "${GITHUB_REF_NAME}" dist-artifacts/* \
+              -R "${{ github.repository }}" \
               --title "ScanSieve ${GITHUB_REF_NAME}" \
               --verify-tag \
               --generate-notes
