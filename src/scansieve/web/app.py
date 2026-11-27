@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+import socketserver
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -89,6 +90,13 @@ class ScanSieveHTTPServer(ThreadingHTTPServer):
             no_ai=no_ai,
         )
         super().__init__(server_address, ScanSieveRequestHandler)
+
+    def server_bind(self) -> None:
+        # Bypass HTTPServer's blocking socket.getfqdn() reverse-DNS lookup on 127.0.0.1 (slow on macOS).
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
     def server_close(self) -> None:
         try:

@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import io
 import json
+import socketserver
 import sqlite3
 import sys
 import tarfile
@@ -50,6 +51,14 @@ from scansieve.imaging.analyze import analyze_catalog_geometry
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.pipeline import apply_geometry_f32
 from scansieve.web.app import create_server
+
+
+class _FastLoopbackServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
 
 def _write_test_frame(path: Path, *, seed: int = 1, marker_corner: str = "top_left") -> None:
@@ -172,7 +181,7 @@ def _range_file_server(files: dict[str, bytes]):
             self.end_headers()
             self.wfile.write(data)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv = _FastLoopbackServer(("127.0.0.1", 0), Handler)
     th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     th.start()
     try:
@@ -318,10 +327,17 @@ def test_llama_server_supervisor_lifecycle_and_idle_timeout(
     fake_script = tmp_path / "fake_llama_server.py"
     fake_script.write_text(
         """
-import json, sys
+import json, socketserver, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port = int(sys.argv[sys.argv.index("--port") + 1])
+
+class FastServer(ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        host, p = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(p)
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -336,7 +352,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(404)
         self.end_headers()
 
-srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+srv = FastServer(("127.0.0.1", port), H)
 print(f"fake llama-server listening on 127.0.0.1:{port}", flush=True)
 srv.serve_forever()
 """.strip(),
@@ -471,7 +487,7 @@ def _mock_vlm_server(responder: Any):
             self.end_headers()
             self.wfile.write(raw)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv = _FastLoopbackServer(("127.0.0.1", 0), Handler)
     th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     th.start()
     try:
