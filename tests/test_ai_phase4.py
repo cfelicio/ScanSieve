@@ -336,8 +336,9 @@ class H(BaseHTTPRequestHandler):
         self.send_response(404)
         self.end_headers()
 
+srv = ThreadingHTTPServer(("127.0.0.1", port), H)
 print(f"fake llama-server listening on 127.0.0.1:{port}", flush=True)
-ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+srv.serve_forever()
 """.strip(),
         encoding="utf-8",
     )

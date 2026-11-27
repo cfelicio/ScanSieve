@@ -653,7 +653,6 @@ def find_free_loopback_port() -> int:
     """Bind an ephemeral port on 127.0.0.1 and return it."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
-        sock.listen(1)
         return int(sock.getsockname()[1])
 
 
@@ -830,7 +829,7 @@ class LlamaServerManager:
 
     def _wait_for_health(self, port: int) -> None:
         deadline = time.monotonic() + self.startup_timeout_s
-        health_url = f"http://127.0.0.1:{port}/health"
+        last_err: str | None = None
         while time.monotonic() < deadline:
             with self._lock:
                 proc = self._proc
@@ -839,18 +838,26 @@ class LlamaServerManager:
                 raise RuntimeError(
                     f"llama-server exited prematurely (code={proc.returncode}). Log tail:\n{tail}"
                 )
+            conn: http.client.HTTPConnection | None = None
             try:
-                req = urllib.request.Request(health_url, method="GET")
-                with urllib.request.urlopen(req, timeout=2.0) as resp:
-                    if resp.status == 200:
-                        return
-            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
-                pass
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+                conn.request("GET", "/health")
+                resp = conn.getresponse()
+                resp.read()
+                if resp.status == 200:
+                    return
+                last_err = f"HTTP {resp.status}"
+            except (http.client.HTTPException, TimeoutError, OSError) as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+            finally:
+                if conn is not None:
+                    conn.close()
             time.sleep(0.25)
 
         tail = _tail_log(self.paths.llama_log_path)
         raise TimeoutError(
-            f"llama-server did not become healthy within {self.startup_timeout_s:.1f}s. Log tail:\n{tail}"
+            f"llama-server did not become healthy within {self.startup_timeout_s:.1f}s "
+            f"(last check: {last_err or 'unknown'}). Log tail:\n{tail}"
         )
 
     def _start_watchdog(self) -> None:
