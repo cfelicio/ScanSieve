@@ -73,7 +73,7 @@ def _staged_temp_path(dest: Path) -> Path:
     return dest.with_name(f".{stem}.{os.getpid()}.tmp{suffix}")
 
 
-def _write_archival_master_tiff(
+def _stage_archival_master_tiff(
     master_u16: np.ndarray,
     dest: Path,
     *,
@@ -81,7 +81,7 @@ def _write_archival_master_tiff(
     icc_bytes: bytes | None,
     meta: FrameExportMetadata,
     exiftool_bin: str | None,
-) -> int:
+) -> tuple[Path, int]:
     if master_u16.dtype != np.uint16:
         raise TypeError(f"Archival master must be uint16, got {master_u16.dtype}")
 
@@ -122,7 +122,31 @@ def _write_archival_master_tiff(
         append_tiff_exif_ifd(tmp, meta)
         if exiftool_bin:
             apply_exiftool_metadata(tmp, meta, exiftool_bin)
-        size = tmp.stat().st_size
+        return tmp, tmp.stat().st_size
+    except Exception:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _write_archival_master_tiff(
+    master_u16: np.ndarray,
+    dest: Path,
+    *,
+    compression: str,
+    icc_bytes: bytes | None,
+    meta: FrameExportMetadata,
+    exiftool_bin: str | None,
+) -> int:
+    tmp, size = _stage_archival_master_tiff(
+        master_u16,
+        dest,
+        compression=compression,
+        icc_bytes=icc_bytes,
+        meta=meta,
+        exiftool_bin=exiftool_bin,
+    )
+    try:
         tmp.replace(dest)
         return size
     finally:
@@ -130,7 +154,7 @@ def _write_archival_master_tiff(
             tmp.unlink(missing_ok=True)
 
 
-def _write_viewing_copy(
+def _stage_viewing_copy(
     view_f32: np.ndarray,
     dest: Path,
     *,
@@ -140,7 +164,7 @@ def _write_viewing_copy(
     icc_bytes: bytes | None,
     meta: FrameExportMetadata,
     exiftool_bin: str | None,
-) -> int:
+) -> tuple[Path, int]:
     fmt = viewing_format.strip().lower()
     if fmt == "avif" and not features.check("avif"):
         raise RuntimeError("AVIF export requested, but Pillow AVIF support is not available")
@@ -159,12 +183,14 @@ def _write_viewing_copy(
     save_kwargs: dict[str, Any] = {
         "quality": int(quality),
         "icc_profile": srgb_icc,
-        "exif": exif_bytes,
     }
+    if len(exif_bytes) <= 65000 or fmt != "jpeg":
+        save_kwargs["exif"] = exif_bytes
     if fmt == "jpeg":
         pil_format = "JPEG"
         save_kwargs["optimize"] = True
-        save_kwargs["xmp"] = xmp_bytes
+        if len(xmp_bytes) <= 65000:
+            save_kwargs["xmp"] = xmp_bytes
     elif fmt == "webp":
         pil_format = "WEBP"
         save_kwargs["xmp"] = xmp_bytes
@@ -182,7 +208,35 @@ def _write_viewing_copy(
         pil_img.save(str(tmp), format=pil_format, **save_kwargs)
         if exiftool_bin:
             apply_exiftool_metadata(tmp, meta, exiftool_bin)
-        size = tmp.stat().st_size
+        return tmp, tmp.stat().st_size
+    except Exception:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _write_viewing_copy(
+    view_f32: np.ndarray,
+    dest: Path,
+    *,
+    viewing_format: str,
+    quality: int,
+    max_edge: int | None,
+    icc_bytes: bytes | None,
+    meta: FrameExportMetadata,
+    exiftool_bin: str | None,
+) -> int:
+    tmp, size = _stage_viewing_copy(
+        view_f32,
+        dest,
+        viewing_format=viewing_format,
+        quality=quality,
+        max_edge=max_edge,
+        icc_bytes=icc_bytes,
+        meta=meta,
+        exiftool_bin=exiftool_bin,
+    )
+    try:
         tmp.replace(dest)
         return size
     finally:
@@ -228,37 +282,53 @@ def export_frame_files(
 
     exiftool_bin = find_exiftool() if use_exiftool else None
 
+    master_tmp: Path | None = None
+    viewing_tmp: Path | None = None
     master_bytes = 0
-    if profile.export_masters and master_dest is not None:
-        if profile.master_mode == "geometry_only_master":
-            master_f32 = geom_f32
-        else:
-            toned_f32 = apply_recipe(geom_f32, recipe, is_bw=is_bw)
-            master_f32 = toned_f32
-        master_u16 = _from_float32_rgb(master_f32, np.dtype(np.uint16))
-        master_bytes = _write_archival_master_tiff(
-            master_u16,
-            master_dest,
-            compression=profile.master_compression,
-            icc_bytes=icc_bytes,
-            meta=merged_meta,
-            exiftool_bin=exiftool_bin,
-        )
-
     viewing_bytes = 0
-    if profile.export_viewing and viewing_dest is not None:
-        if toned_f32 is None:
-            toned_f32 = apply_recipe(geom_f32, recipe, is_bw=is_bw)
-        viewing_bytes = _write_viewing_copy(
-            toned_f32,
-            viewing_dest,
-            viewing_format=profile.viewing_format,
-            quality=profile.viewing_quality,
-            max_edge=profile.viewing_max_edge,
-            icc_bytes=icc_bytes,
-            meta=merged_meta,
-            exiftool_bin=exiftool_bin,
-        )
+
+    try:
+        if profile.export_masters and master_dest is not None:
+            if profile.master_mode == "geometry_only_master":
+                master_f32 = geom_f32
+            else:
+                toned_f32 = apply_recipe(geom_f32, recipe, is_bw=is_bw)
+                master_f32 = toned_f32
+            master_u16 = _from_float32_rgb(master_f32, np.dtype(np.uint16))
+            master_tmp, master_bytes = _stage_archival_master_tiff(
+                master_u16,
+                master_dest,
+                compression=profile.master_compression,
+                icc_bytes=icc_bytes,
+                meta=merged_meta,
+                exiftool_bin=exiftool_bin,
+            )
+
+        if profile.export_viewing and viewing_dest is not None:
+            if toned_f32 is None:
+                toned_f32 = apply_recipe(geom_f32, recipe, is_bw=is_bw)
+            viewing_tmp, viewing_bytes = _stage_viewing_copy(
+                toned_f32,
+                viewing_dest,
+                viewing_format=profile.viewing_format,
+                quality=profile.viewing_quality,
+                max_edge=profile.viewing_max_edge,
+                icc_bytes=icc_bytes,
+                meta=merged_meta,
+                exiftool_bin=exiftool_bin,
+            )
+
+        # Commit both outputs atomically only after both succeed so a viewing-copy
+        # error never leaves an orphaned TIFF master on disk without its JPEG.
+        if master_tmp is not None and master_dest is not None:
+            master_tmp.replace(master_dest)
+        if viewing_tmp is not None and viewing_dest is not None:
+            viewing_tmp.replace(viewing_dest)
+    finally:
+        if master_tmp is not None and master_tmp.exists():
+            master_tmp.unlink(missing_ok=True)
+        if viewing_tmp is not None and viewing_tmp.exists():
+            viewing_tmp.unlink(missing_ok=True)
 
     return ExportWriteResult(
         master_path=master_dest if profile.export_masters else None,

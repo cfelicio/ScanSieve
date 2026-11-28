@@ -10,8 +10,21 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-DEFAULT_DATED_TEMPLATE = "{year}/{year}-{month}/{stem}_f{frame:02d}"
-DEFAULT_UNDATED_TEMPLATE = "Undated/{rel_dir}/{stem}"
+FolderOrganizationMode = Literal["preserve", "preserve_by_date", "by_date", "custom"]
+
+PRESET_FOLDER_TEMPLATES: dict[str, tuple[str, str]] = {
+    "preserve": ("{rel_dir}/{stem}_f{frame:02d}", "{rel_dir}/{stem}"),
+    "preserve_by_date": (
+        "{rel_dir}/{year}/{year}-{month}/{stem}_f{frame:02d}",
+        "{rel_dir}/Undated/{stem}",
+    ),
+    "by_date": ("{year}/{year}-{month}/{stem}_f{frame:02d}", "Undated/{rel_dir}/{stem}"),
+}
+
+DEFAULT_FOLDER_ORGANIZATION: FolderOrganizationMode = "preserve"
+DEFAULT_DATED_TEMPLATE, DEFAULT_UNDATED_TEMPLATE = PRESET_FOLDER_TEMPLATES[
+    DEFAULT_FOLDER_ORGANIZATION
+]
 
 _INVALID_SEGMENT_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
 _ISO_DATE_RE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
@@ -30,6 +43,7 @@ class ExportProfile(BaseModel):
     viewing_quality: int = Field(default=92, ge=1, le=100)
     viewing_max_edge: int | None = Field(default=None, ge=64, le=30000)
 
+    folder_organization: FolderOrganizationMode = DEFAULT_FOLDER_ORGANIZATION
     dated_template: str = DEFAULT_DATED_TEMPLATE
     undated_template: str = DEFAULT_UNDATED_TEMPLATE
     omit_single_frame_suffix: bool = True
@@ -37,6 +51,39 @@ class ExportProfile(BaseModel):
     viewing_subdir: str = ""
     overwrite: bool = False
     record_source_provenance: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_folder_organization(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        raw_mode = out.get("folder_organization")
+        has_dated = "dated_template" in out and str(out.get("dated_template") or "").strip()
+        has_undated = "undated_template" in out and str(out.get("undated_template") or "").strip()
+
+        if raw_mode is None:
+            if has_dated or has_undated:
+                d_val = str(out.get("dated_template") or PRESET_FOLDER_TEMPLATES["by_date"][0]).strip()
+                u_val = str(out.get("undated_template") or PRESET_FOLDER_TEMPLATES["by_date"][1]).strip()
+                matched = next(
+                    (k for k, pair in PRESET_FOLDER_TEMPLATES.items() if pair == (d_val, u_val)),
+                    "custom",
+                )
+                out["folder_organization"] = matched
+            else:
+                out["folder_organization"] = DEFAULT_FOLDER_ORGANIZATION
+                out["dated_template"] = DEFAULT_DATED_TEMPLATE
+                out["undated_template"] = DEFAULT_UNDATED_TEMPLATE
+            return out
+
+        mode_str = str(raw_mode).strip().lower()
+        if mode_str in PRESET_FOLDER_TEMPLATES:
+            d_tpl, u_tpl = PRESET_FOLDER_TEMPLATES[mode_str]
+            out["folder_organization"] = mode_str
+            out["dated_template"] = d_tpl
+            out["undated_template"] = u_tpl
+        return out
 
     @field_validator("master_compression", mode="before")
     @classmethod

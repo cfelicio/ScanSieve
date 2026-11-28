@@ -194,6 +194,23 @@ def test_uninverted_negative_dark_sky_not_overcropped() -> None:
     assert geom.crop_h >= 0.96
 
 
+def test_dark_frame_bright_scanner_lip_sliver_cropped() -> None:
+    """Thin bright scanner-lip hairline immediately inside a dark holder border must be trimmed cleanly."""
+    h, w = 600, 900
+    canvas = np.full((h, w, 3), 1000, dtype=np.uint16)  # ~0.015 dark holder rebate
+    # Inner dark/shadow scene (~0.10..0.18 luminance)
+    inner = np.clip(_make_textured_scene(570, 860, seed=55).astype(np.float32) * 0.22, 5000, 22000).astype(np.uint16)
+    canvas[15:585, 20:880] = inner
+    # 3-px bright scanner-lip diffraction hairline right on left edge (x=20..22)
+    canvas[15:585, 20:23] = 52000
+
+    geom = detect_single_frame_crop(canvas)
+    rendered = render_frame(canvas, geom, FrameRecipe(auto_levels=False))
+    # Bright 52000 sliver on left edge must be completely removed
+    assert rendered[:, 0].max() < 26000
+    assert rendered.min() > 3500
+
+
 def test_force_split_produces_multiple_frames() -> None:
     h, w = 400, 900
     canvas = _make_textured_scene(h, w, seed=77)

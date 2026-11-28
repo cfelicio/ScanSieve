@@ -102,7 +102,7 @@ function cacheElements() {
     "chkExportMasters", "exportMastersOptions", "selExportMasterMode",
     "selExportCompression", "chkExportViewing", "exportViewingOptions",
     "selExportViewingFormat", "inpExportQuality", "inpExportMaxEdge",
-    "inpExportDatedTpl", "inpExportUndatedTpl", "chkExportOmitSingleSuffix",
+    "selExportFolderMode", "inpExportDatedTpl", "inpExportUndatedTpl", "chkExportOmitSingleSuffix",
     "chkExportOverwrite", "exportPreviewCount", "exportPreviewList",
     "exportProgressWrap", "exportProgressLabel", "exportProgressPct",
     "exportProgressFill", "exportProgressMsg", "exportRunsWrap",
@@ -1121,6 +1121,19 @@ function readAiSettingsPayload() {
 
 let activeRetryRunId = null;
 
+const FOLDER_PRESETS = {
+  preserve: ["{rel_dir}/{stem}_f{frame:02d}", "{rel_dir}/{stem}"],
+  preserve_by_date: ["{rel_dir}/{year}/{year}-{month}/{stem}_f{frame:02d}", "{rel_dir}/Undated/{stem}"],
+  by_date: ["{year}/{year}-{month}/{stem}_f{frame:02d}", "Undated/{rel_dir}/{stem}"],
+};
+
+function applyFolderPresetToInputs(mode) {
+  const pair = FOLDER_PRESETS[mode];
+  if (!pair) return;
+  el.inpExportDatedTpl.value = pair[0];
+  el.inpExportUndatedTpl.value = pair[1];
+}
+
 function syncExportModalVisibility() {
   const mOn = el.chkExportMasters.checked;
   const vOn = el.chkExportViewing.checked;
@@ -1137,6 +1150,7 @@ function readExportPayload() {
   const maxEdgeRaw = el.inpExportMaxEdge.value.trim();
   const maxEdge = maxEdgeRaw ? Math.max(64, parseInt(maxEdgeRaw, 10) || 0) : null;
   const scope = el.selExportScope.value;
+  const folderMode = el.selExportFolderMode.value || "preserve";
   return {
     destination_path: el.inpExportDest.value.trim(),
     frame_ids: scope === "selection" ? [...state.selectedIds] : null,
@@ -1149,6 +1163,7 @@ function readExportPayload() {
       viewing_format: el.selExportViewingFormat.value,
       viewing_quality: Math.max(1, Math.min(100, parseInt(el.inpExportQuality.value, 10) || 92)),
       viewing_max_edge: maxEdge,
+      folder_organization: folderMode,
       dated_template: el.inpExportDatedTpl.value.trim(),
       undated_template: el.inpExportUndatedTpl.value.trim(),
       omit_single_frame_suffix: el.chkExportOmitSingleSuffix.checked,
@@ -1251,6 +1266,7 @@ async function openExportDrawer() {
   const selOpt = el.selExportScope.querySelector('option[value="selection"]');
   if (selOpt) {
     selOpt.textContent = `Current selection (${state.selectedIds.size})`;
+    selOpt.disabled = state.selectedIds.size === 0;
   }
   openModal("exportModal");
   try {
@@ -1260,7 +1276,7 @@ async function openExportDrawer() {
     if (!el.inpExportDest.value && data.destination_path) {
       el.inpExportDest.value = data.destination_path;
     }
-    el.selExportScope.value = state.selectedIds.size > 0 ? "selection" : (prof.scope || "approved");
+    el.selExportScope.value = prof.scope && prof.scope !== "selection" ? prof.scope : "approved";
     el.chkExportMasters.checked = prof.export_masters !== false;
     el.selExportMasterMode.value = prof.master_mode || "toned_master";
     el.selExportCompression.value = prof.master_compression || "adobe_deflate";
@@ -1268,8 +1284,10 @@ async function openExportDrawer() {
     el.selExportViewingFormat.value = prof.viewing_format || "jpeg";
     el.inpExportQuality.value = String(prof.viewing_quality ?? 92);
     el.inpExportMaxEdge.value = prof.viewing_max_edge ? String(prof.viewing_max_edge) : "";
-    el.inpExportDatedTpl.value = prof.dated_template || "{year}/{year}-{month}/{stem}_f{frame:02d}";
-    el.inpExportUndatedTpl.value = prof.undated_template || "Undated/{rel_dir}/{stem}";
+    const folderMode = prof.folder_organization || "preserve";
+    el.selExportFolderMode.value = folderMode;
+    el.inpExportDatedTpl.value = prof.dated_template || "{rel_dir}/{stem}_f{frame:02d}";
+    el.inpExportUndatedTpl.value = prof.undated_template || "{rel_dir}/{stem}";
     el.chkExportOmitSingleSuffix.checked = prof.omit_single_frame_suffix !== false;
     el.chkExportOverwrite.checked = Boolean(prof.overwrite);
 
@@ -1840,6 +1858,17 @@ function bindEvents() {
 
   // Export Drawer Modal
   el.btnOpenExport.addEventListener("click", openExportDrawer);
+  el.selExportFolderMode.addEventListener("change", () => {
+    if (el.selExportFolderMode.value !== "custom") {
+      applyFolderPresetToInputs(el.selExportFolderMode.value);
+    }
+    refreshExportPreviewDebounced();
+  });
+  for (const tplInput of [el.inpExportDatedTpl, el.inpExportUndatedTpl]) {
+    tplInput.addEventListener("input", () => {
+      el.selExportFolderMode.value = "custom";
+    });
+  }
   const exportPreviewTriggers = [
     el.selExportScope, el.inpExportDest, el.chkExportMasters, el.selExportMasterMode,
     el.selExportCompression, el.chkExportViewing, el.selExportViewingFormat,

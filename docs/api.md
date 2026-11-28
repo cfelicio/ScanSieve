@@ -278,7 +278,7 @@ Returns the full uncropped color-managed sRGB JPEG preview for crop and multi-fr
 Returns persisted export defaults (`destination_path`, `profile`) and host export capabilities (`jpeg_supported`, `webp_supported`, `avif_supported`, `littlecms2_supported`, `exiftool_available`).
 
 #### `POST /api/export/settings`
-Validates and persists default `destination_path` and `ExportProfile` settings (`scope`, `export_masters`, `master_mode`, `master_compression`, `export_viewing`, `viewing_format`, `viewing_quality`, `viewing_max_edge`, `dated_template`, `undated_template`, `omit_single_frame_suffix`, `overwrite`).
+Validates and persists default `destination_path` and `ExportProfile` settings (`scope`, `export_masters`, `master_mode`, `master_compression`, `export_viewing`, `viewing_format`, `viewing_quality`, `viewing_max_edge`, `folder_organization` [`preserve|preserve_by_date|by_date|custom`], `dated_template`, `undated_template`, `omit_single_frame_suffix`, `overwrite`). Transient `selection` scopes are never persisted as defaults.
 
 #### `POST /api/export/preview`
 Plans collision-safe output paths without writing files and returns `{destination_path, total_frames, samples}` for live preview in the Export drawer.

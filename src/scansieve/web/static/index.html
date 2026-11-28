@@ -578,27 +578,38 @@
           </div>
         </div>
 
-        <details class="meta-details">
-          <summary>Folder Organization Templates &amp; Collision Rules</summary>
-          <div class="export-templates-grid mt-sm">
-            <div>
-              <label class="field-label" for="inpExportDatedTpl">Dated Template</label>
-              <input id="inpExportDatedTpl" class="text-input full-width" type="text" value="{year}/{year}-{month}/{stem}_f{frame:02d}" />
-            </div>
-            <div>
-              <label class="field-label" for="inpExportUndatedTpl">Undated Template</label>
-              <input id="inpExportUndatedTpl" class="text-input full-width" type="text" value="Undated/{rel_dir}/{stem}" />
-            </div>
-            <label class="toggle-row">
-              <input id="chkExportOmitSingleSuffix" type="checkbox" checked />
-              <span>Omit _f01 suffix on single-frame scans</span>
-            </label>
-            <label class="toggle-row">
-              <input id="chkExportOverwrite" type="checkbox" />
-              <span>Overwrite existing files instead of suffixing _2, _3</span>
-            </label>
+        <div class="ai-section">
+          <div>
+            <label class="field-label" for="selExportFolderMode">Output Folder Organization</label>
+            <select id="selExportFolderMode" class="select-input full-width">
+              <option value="preserve">Preserve input folder structure (recommended — dates stored in EXIF/XMP)</option>
+              <option value="preserve_by_date">Preserve input folders + Year/Month subfolders inside each</option>
+              <option value="by_date">Organize globally by Year / Year-Month (flattens input folders)</option>
+              <option value="custom">Custom folder templates</option>
+            </select>
           </div>
-        </details>
+          <details class="meta-details">
+            <summary>Custom Path Templates &amp; Collision Rules</summary>
+            <div class="export-templates-grid mt-sm">
+              <div>
+                <label class="field-label" for="inpExportDatedTpl">Dated Template</label>
+                <input id="inpExportDatedTpl" class="text-input full-width" type="text" value="{rel_dir}/{stem}_f{frame:02d}" />
+              </div>
+              <div>
+                <label class="field-label" for="inpExportUndatedTpl">Undated Template</label>
+                <input id="inpExportUndatedTpl" class="text-input full-width" type="text" value="{rel_dir}/{stem}" />
+              </div>
+              <label class="toggle-row">
+                <input id="chkExportOmitSingleSuffix" type="checkbox" checked />
+                <span>Omit _f01 suffix on single-frame scans</span>
+              </label>
+              <label class="toggle-row">
+                <input id="chkExportOverwrite" type="checkbox" />
+                <span>Overwrite existing files instead of suffixing _2, _3</span>
+              </label>
+            </div>
+          </details>
+        </div>
 
         <div class="ai-status-card">
           <div class="ai-status-row">

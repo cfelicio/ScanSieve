@@ -437,6 +437,13 @@ def export_cmd(
         str,
         typer.Option("--scope", help="Frame scope: approved or all (all non-rejected)."),
     ] = "approved",
+    folder_mode: Annotated[
+        str,
+        typer.Option(
+            "--folder-mode",
+            help="Folder structure: preserve (default), preserve_by_date, by_date, or custom.",
+        ),
+    ] = "preserve",
     masters: Annotated[
         bool,
         typer.Option("--masters/--no-masters", help="Export 16-bit lossless archival TIFF masters."),
@@ -506,6 +513,7 @@ def export_cmd(
         try:
             profile = ExportProfile(
                 scope=scope.strip().lower(),  # type: ignore[arg-type]
+                folder_organization=folder_mode.strip().lower(),  # type: ignore[arg-type]
                 export_masters=masters,
                 master_mode=resolved_mode,  # type: ignore[arg-type]
                 master_compression=compression,  # type: ignore[arg-type]

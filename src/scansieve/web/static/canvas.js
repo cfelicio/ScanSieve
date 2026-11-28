@@ -4,7 +4,7 @@
  * 2. Interactive Crop & Multi-Frame box editing on full source previews
  */
 
-const HANDLE_HIT_PX = 10;
+const BASE_HANDLE_HIT_PX = 10;
 const MIN_BOX_NORM = 0.03;
 
 function clamp(v, lo, hi) {
@@ -232,8 +232,14 @@ export class ReviewCanvasController {
     };
   }
 
+  _uiScale() {
+    const fs = parseFloat(getComputedStyle(document.documentElement).fontSize) || 13;
+    return clamp(fs / 13, 1, 2);
+  }
+
   _computeFitRect(imgW, imgH) {
-    const pad = 16;
+    const s = this._uiScale();
+    const pad = 16 * s;
     const availW = Math.max(10, this.viewW - pad * 2);
     const availH = Math.max(10, this.viewH - pad * 2);
     const fitScale = Math.min(availW / imgW, availH / imgH);
@@ -270,10 +276,11 @@ export class ReviewCanvasController {
   }
 
   _drawCompareMode(ctx) {
+    const s = this._uiScale();
     const bmp = this.afterBitmap || this.beforeBitmap;
     if (!bmp) {
       ctx.fillStyle = "#707070";
-      ctx.font = "13px system-ui, sans-serif";
+      ctx.font = `${Math.round(13 * s)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.fillText("Loading preview...", this.viewW * 0.5, this.viewH * 0.5);
       return;
@@ -310,7 +317,7 @@ export class ReviewCanvasController {
 
     // Divider line & handle
     ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.5 * s;
     ctx.beginPath();
     ctx.moveTo(splitX, rect.y);
     ctx.lineTo(splitX, rect.y + rect.h);
@@ -319,42 +326,43 @@ export class ReviewCanvasController {
     const handleY = rect.y + rect.h * 0.5;
     ctx.fillStyle = "rgba(24, 24, 24, 0.88)";
     ctx.strokeStyle = "#e6e6e6";
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.5 * s;
     ctx.beginPath();
-    ctx.arc(splitX, handleY, 13, 0, Math.PI * 2);
+    ctx.arc(splitX, handleY, 13 * s, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     // Left/right arrows inside handle
     ctx.fillStyle = "#e6e6e6";
-    ctx.font = "11px system-ui, sans-serif";
+    ctx.font = `${Math.round(11 * s)}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("◀▶", splitX, handleY + 0.5);
+    ctx.fillText("◀▶", splitX, handleY + 0.5 * s);
 
     // Subtle BEFORE / AFTER labels
-    ctx.font = "600 10px system-ui, sans-serif";
+    ctx.font = `600 ${Math.round(10 * s)}px system-ui, sans-serif`;
     ctx.textBaseline = "top";
-    if (splitX - rect.x > 64) {
+    if (splitX - rect.x > 64 * s) {
       ctx.fillStyle = "rgba(20, 20, 20, 0.72)";
-      ctx.fillRect(rect.x + 8, rect.y + 8, 52, 18);
+      ctx.fillRect(rect.x + 8 * s, rect.y + 8 * s, 52 * s, 18 * s);
       ctx.fillStyle = "#d8d8d8";
       ctx.textAlign = "left";
-      ctx.fillText("BEFORE", rect.x + 14, rect.y + 12);
+      ctx.fillText("BEFORE", rect.x + 14 * s, rect.y + 12 * s);
     }
-    if (rect.x + rect.w - splitX > 64) {
+    if (rect.x + rect.w - splitX > 64 * s) {
       ctx.fillStyle = "rgba(20, 20, 20, 0.72)";
-      ctx.fillRect(rect.x + rect.w - 56, rect.y + 8, 48, 18);
+      ctx.fillRect(rect.x + rect.w - 56 * s, rect.y + 8 * s, 48 * s, 18 * s);
       ctx.fillStyle = "#d8d8d8";
       ctx.textAlign = "right";
-      ctx.fillText("AFTER", rect.x + rect.w - 14, rect.y + 12);
+      ctx.fillText("AFTER", rect.x + rect.w - 14 * s, rect.y + 12 * s);
     }
   }
 
   _drawCropMode(ctx) {
+    const s = this._uiScale();
     if (!this.sourceBitmap) {
       ctx.fillStyle = "#707070";
-      ctx.font = "13px system-ui, sans-serif";
+      ctx.font = `${Math.round(13 * s)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.fillText("Loading full source preview...", this.viewW * 0.5, this.viewH * 0.5);
       return;
@@ -389,17 +397,17 @@ export class ReviewCanvasController {
 
       ctx.save();
       ctx.strokeStyle = "rgba(200, 200, 200, 0.65)";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.5 * s;
+      ctx.setLineDash([5 * s, 4 * s]);
       ctx.strokeRect(bx, by, bw, bh);
       ctx.setLineDash([]);
       ctx.fillStyle = "rgba(20, 20, 20, 0.8)";
-      ctx.fillRect(bx + 4, by + 4, 24, 16);
+      ctx.fillRect(bx + 4 * s, by + 4 * s, 24 * s, 16 * s);
       ctx.fillStyle = "#cccccc";
-      ctx.font = "600 11px system-ui, sans-serif";
+      ctx.font = `600 ${Math.round(11 * s)}px system-ui, sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      ctx.fillText(`#${box.frame_index + 1}`, bx + 8, by + 6);
+      ctx.fillText(`#${box.frame_index + 1}`, bx + 8 * s, by + 6 * s);
       ctx.restore();
     }
 
@@ -435,17 +443,18 @@ export class ReviewCanvasController {
       ctx.restore();
 
       ctx.strokeStyle = "#f2f2f2";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2 * s;
       ctx.strokeRect(ax, ay, aw, ah);
 
       // 8 handles
       const handles = this._getHandlePoints(ax, ay, aw, ah);
+      const hs = 9 * s;
       ctx.fillStyle = "#f2f2f2";
       ctx.strokeStyle = "#141414";
       ctx.lineWidth = 1;
       for (const h of handles) {
-        ctx.fillRect(h.x - 4.5, h.y - 4.5, 9, 9);
-        ctx.strokeRect(h.x - 4.5, h.y - 4.5, 9, 9);
+        ctx.fillRect(h.x - hs * 0.5, h.y - hs * 0.5, hs, hs);
+        ctx.strokeRect(h.x - hs * 0.5, h.y - hs * 0.5, hs, hs);
       }
     }
   }
@@ -481,7 +490,8 @@ export class ReviewCanvasController {
         if (!bmp) return;
         const rect = this._computeFitRect(bmp.width, bmp.height);
         const splitX = rect.x + rect.w * this.splitRatio;
-        if (!this.peekBefore && Math.abs(pt.x - splitX) <= 16) {
+        const s = this._uiScale();
+        if (!this.peekBefore && Math.abs(pt.x - splitX) <= 16 * s) {
           this._dragState = { type: "divider", rect };
           this.canvas.setPointerCapture(e.pointerId);
           return;
@@ -508,8 +518,9 @@ export class ReviewCanvasController {
           const aw = active.crop_w * rect.w;
           const ah = active.crop_h * rect.h;
           const handles = this._getHandlePoints(ax, ay, aw, ah);
+          const hitRadius = BASE_HANDLE_HIT_PX * this._uiScale();
           const hit = handles.find(
-            (h) => Math.abs(pt.x - h.x) <= HANDLE_HIT_PX && Math.abs(pt.y - h.y) <= HANDLE_HIT_PX
+            (h) => Math.abs(pt.x - h.x) <= hitRadius && Math.abs(pt.y - h.y) <= hitRadius
           );
           if (hit) {
             this._dragState = {
@@ -697,7 +708,8 @@ export class ReviewCanvasController {
       }
       const rect = this._computeFitRect(bmp.width, bmp.height);
       const splitX = rect.x + rect.w * this.splitRatio;
-      if (!this.peekBefore && Math.abs(pt.x - splitX) <= 16) {
+      const s = this._uiScale();
+      if (!this.peekBefore && Math.abs(pt.x - splitX) <= 16 * s) {
         this.canvas.style.cursor = "ew-resize";
       } else if (this.zoomScale > 1.02 || this.zoomMode === "actual") {
         this.canvas.style.cursor = "grab";
@@ -716,8 +728,9 @@ export class ReviewCanvasController {
         const aw = active.crop_w * rect.w;
         const ah = active.crop_h * rect.h;
         const handles = this._getHandlePoints(ax, ay, aw, ah);
+        const hitRadius = BASE_HANDLE_HIT_PX * this._uiScale();
         const hit = handles.find(
-          (h) => Math.abs(pt.x - h.x) <= HANDLE_HIT_PX && Math.abs(pt.y - h.y) <= HANDLE_HIT_PX
+          (h) => Math.abs(pt.x - h.x) <= hitRadius && Math.abs(pt.y - h.y) <= hitRadius
         );
         if (hit) {
           this.canvas.style.cursor = hit.cursor;

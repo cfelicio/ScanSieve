@@ -105,8 +105,8 @@ scansieve analyze-ai
 # 5. Open the interactive darkroom review UI on http://127.0.0.1:8420
 scansieve serve --open
 
-# 6. Export 16-bit Adobe Deflate TIFF masters + sRGB JPEG viewing copies organized by YYYY/YYYY-MM/
-scansieve export --out "D:\ArchiveExport" --scope approved --compression deflate
+# 6. Export 16-bit Adobe Deflate TIFF masters + sRGB JPEG viewing copies (preserves input folder structure by default)
+scansieve export --out "D:\ArchiveExport" --scope approved --compression deflate --folder-mode preserve
 ```
 
 If an export is interrupted or some items fail (e.g. an offline source drive), resume or retry only the failed items:
@@ -118,11 +118,11 @@ scansieve export --retry 1
 
 ## Web Review UI Highlights
 
-> Darkroom-neutral `#141414` local browser interface (`127.0.0.1:8420`):
+> Darkroom-neutral `#141414` local browser interface (`127.0.0.1:8420`) with responsive scaling across 1080p, 1440p, and 4K displays:
 >
 > - **Contact Sheet View:** Lazy-loaded grid with smart filters (`Needs Review`, `Multi-Frame`, `Uninverted`, `B&W`, `Undated`, `Ambiguous Dates`, `Approved`), folder tree, **Analyze Geometry** & **Analyze AI** top-bar actions, first-run AI Setup Wizard, and floating batch bar.
 > - **Inspector & Before/After Slider:** Real-time split-screen comparison driven by the 16-bit working proxy and shared `pipeline.py` engine, interactive multi-frame crop/deskew overlay with configurable **Aspect Ratio Lock** (`Keep Ratio`, `Freeform`, `3:2`, `6:7`, `1:1`, etc.), and manual date/roll propagation.
-> - **Export Drawer:** Scope selection, native folder picker with `+ New Folder`, 16-bit TIFF master compression (`adobe_deflate`, `zstd`, `lzw`, `none`), sRGB viewing format (`jpeg`, `avif`, `webp`), sample path preview, and per-run failure retry.
+> - **Export Drawer:** Scope defaulting to `Approved only`, output folder organization (`Preserve input folder structure` by default, `Preserve + Year/Month inside folders`, `Global Year/Year-Month`, or `Custom`), native folder picker with `+ New Folder`, 16-bit TIFF master compression (`adobe_deflate`, `zstd`, `lzw`, `none`), sRGB viewing format (`jpeg`, `avif`, `webp`), sample path preview, and per-run failure retry.
 
 ---
 

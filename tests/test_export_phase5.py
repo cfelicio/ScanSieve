@@ -95,8 +95,8 @@ def test_export_16bit_zstd_icc_and_viewing_exif(tmp_path: Path, monkeypatch: pyt
     assert summary.completed_items == 1
     assert summary.failed_items == 0
 
-    master_tif = out_dir / "1998" / "1998-07" / "coolscan_001.tif"
-    viewing_jpg = out_dir / "1998" / "1998-07" / "coolscan_001.jpg"
+    master_tif = out_dir / "Roll01" / "coolscan_001.tif"
+    viewing_jpg = out_dir / "Roll01" / "coolscan_001.jpg"
     assert master_tif.is_file()
     assert viewing_jpg.is_file()
 
@@ -199,6 +199,7 @@ def test_folder_routing_multiframe_undated_and_collisions(
 
     profile = ExportProfile(
         scope="approved",
+        folder_organization="by_date",
         export_masters=True,
         master_compression="adobe_deflate",
         export_viewing=True,
@@ -260,12 +261,12 @@ def test_resumable_export_retry_without_reexporting_done_items(
     assert partial_summary.completed_items == 1
     assert partial_summary.failed_items == 1
 
-    ok_master = out_dir / "1999" / "1999-12" / "ok_01.tif"
-    flaky_master = out_dir / "1999" / "1999-12" / "flaky_02.tif"
+    ok_master = out_dir / "ok_01.tif"
+    flaky_master = out_dir / "flaky_02.tif"
     assert ok_master.is_file()
     assert not flaky_master.exists()
     # Ensure no orphaned .tmp files remain
-    assert not list((out_dir / "1999" / "1999-12").glob("*.tmp*"))
+    assert not list(out_dir.glob("*.tmp*"))
 
     ok_mtime_before = ok_master.stat().st_mtime_ns
     time.sleep(0.05)
@@ -328,14 +329,15 @@ def test_cli_export_and_web_api_export_flow(
         ],
     )
     assert res.exit_code == 0, res.output
-    assert (cli_out / "2004" / "2004-08" / "roll_01.tif").is_file()
-    assert (cli_out / "2004" / "2004-08" / "roll_01.jpg").is_file()
+    assert (cli_out / "roll_01.tif").is_file()
+    assert (cli_out / "roll_01.jpg").is_file()
 
     # Verify HTTP API endpoints for export settings, preview, run, and retry
     with running_server(data_dir) as (_, port):
         st, settings_data = _http_json(port, "GET", "/api/export/settings")
         assert st == 200
         assert settings_data["profile"]["master_compression"] == "adobe_deflate"
+        assert settings_data["profile"]["folder_organization"] == "preserve"
 
         st, prev = _http_json(
             port,
@@ -348,7 +350,7 @@ def test_cli_export_and_web_api_export_flow(
         )
         assert st == 200
         assert prev["total_frames"] == 1
-        assert prev["samples"][0]["master_rel_path"] == "2004/2004-08/roll_01.tif"
+        assert prev["samples"][0]["master_rel_path"] == "roll_01.tif"
 
         st, started = _http_json(
             port,
@@ -368,8 +370,8 @@ def test_cli_export_and_web_api_export_flow(
         assert st == 200
         assert run_detail["status"] == "completed"
         assert run_detail["completed_items"] == 1
-        assert (web_out / "2004" / "2004-08" / "roll_01.tif").is_file()
-        assert (web_out / "2004" / "2004-08" / "roll_01.jpg").is_file()
+        assert (web_out / "roll_01.tif").is_file()
+        assert (web_out / "roll_01.jpg").is_file()
 
 
 def test_metadata_helpers_and_exiftool_invocation(tmp_path: Path) -> None:
@@ -480,6 +482,143 @@ def test_parallel_process_pool_export_and_avif(tmp_path: Path) -> None:
     summary = run_export(out_dir, profile, paths=paths, workers=2, use_exiftool=False)
     assert summary.status == "completed"
     assert summary.completed_items == 2
-    assert (out_dir / "2006" / "2006-03" / "shot_1.tif").is_file()
-    assert (out_dir / "2006" / "2006-03" / "shot_2.tif").is_file()
+    assert (out_dir / "shot_1.tif").is_file()
+    assert (out_dir / "shot_2.tif").is_file()
+
+
+def test_preserve_folder_structure_and_date_subfolders_inside_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCANSIEVE_EXPORT_INPROCESS", "1")
+    src_root = tmp_path / "scans"
+    (src_root / "1998_Japan" / "Roll_01").mkdir(parents=True)
+    (src_root / "1998_Japan" / "Roll_02").mkdir(parents=True)
+    data_dir = tmp_path / "data"
+
+    img_u16 = _make_bordered_u16(180, 140, seed=31)
+    tifffile.imwrite(src_root / "1998_Japan" / "Roll_01" / "scan_01.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(src_root / "1998_Japan" / "Roll_02" / "scan_02.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(src_root / "1998_Japan" / "Roll_02" / "undated.tif", img_u16, photometric="rgb", metadata=None)
+
+    paths = get_app_paths(data_dir)
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+    frames, _ = repo.list_frames()
+    by_rel = {f["rel_path"]: f for f in frames}
+    repo.update_frame(int(by_rel["1998_Japan/Roll_01/scan_01.tif"]["id"]), {"status": "approved", "date_iso": "1998-07-12"})
+    repo.update_frame(int(by_rel["1998_Japan/Roll_02/scan_02.tif"]["id"]), {"status": "approved", "date_iso": "1998-08-03"})
+    repo.update_frame(int(by_rel["1998_Japan/Roll_02/undated.tif"]["id"]), {"status": "approved"})
+
+    # 1. Default mode: "preserve" mirrors nested folders cleanly
+    out_preserve = tmp_path / "out_preserve"
+    summary1 = run_export(out_preserve, ExportProfile(), paths=paths, workers=1, use_exiftool=False)
+    assert summary1.status == "completed"
+    assert (out_preserve / "1998_Japan" / "Roll_01" / "scan_01.tif").is_file()
+    assert (out_preserve / "1998_Japan" / "Roll_01" / "scan_01.jpg").is_file()
+    assert (out_preserve / "1998_Japan" / "Roll_02" / "scan_02.tif").is_file()
+    assert (out_preserve / "1998_Japan" / "Roll_02" / "undated.tif").is_file()
+
+    # 2. "preserve_by_date" creates date folders inside each input folder
+    out_nested_date = tmp_path / "out_nested_date"
+    summary2 = run_export(
+        out_nested_date,
+        ExportProfile(folder_organization="preserve_by_date"),
+        paths=paths,
+        workers=1,
+        use_exiftool=False,
+    )
+    assert summary2.status == "completed"
+    assert (out_nested_date / "1998_Japan" / "Roll_01" / "1998" / "1998-07" / "scan_01.tif").is_file()
+    assert (out_nested_date / "1998_Japan" / "Roll_02" / "1998" / "1998-08" / "scan_02.jpg").is_file()
+    assert (out_nested_date / "1998_Japan" / "Roll_02" / "Undated" / "undated.tif").is_file()
+
+
+def test_selection_scope_exports_both_master_and_viewing_and_never_persists_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCANSIEVE_EXPORT_INPROCESS", "1")
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "sel_out"
+
+    img_u16 = _make_bordered_u16(180, 140, seed=42)
+    tifffile.imwrite(src_root / "first.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(src_root / "second.tif", img_u16, photometric="rgb", metadata=None)
+
+    paths = get_app_paths(data_dir)
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+    frames, _ = repo.list_frames()
+    by_rel = {f["rel_path"]: f for f in frames}
+    second_id = int(by_rel["second.tif"]["id"])
+
+    with running_server(data_dir) as (_, port):
+        st, started = _http_json(
+            port,
+            "POST",
+            "/api/exports",
+            body={
+                "destination_path": str(out_dir),
+                "frame_ids": [second_id],
+                "profile": {
+                    "scope": "selection",
+                    "export_masters": True,
+                    "export_viewing": True,
+                },
+                "workers": 1,
+            },
+        )
+        assert st == 202
+        _wait_for_jobs_idle(port)
+
+        assert (out_dir / "second.tif").is_file()
+        assert (out_dir / "second.jpg").is_file()
+        assert not (out_dir / "first.tif").exists()
+        assert not (out_dir / "first.jpg").exists()
+
+        st, settings_data = _http_json(port, "GET", "/api/export/settings")
+        assert st == 200
+        assert settings_data["profile"]["scope"] == "approved"
+
+
+def test_atomic_export_no_orphaned_tiff_when_viewing_copy_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    out_dir = tmp_path / "atomic_out"
+
+    img_u16 = _make_bordered_u16(160, 120, seed=19)
+    src_path = src_root / "only.tif"
+    tifffile.imwrite(src_path, img_u16, photometric="rgb", metadata=None)
+
+    from scansieve.export.metadata import FrameExportMetadata
+    from scansieve.export.writer import export_frame_files
+    from scansieve.imaging.geometry import FrameGeometry
+    from scansieve.imaging.pipeline import FrameRecipe
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("simulated viewing encode error")
+
+    monkeypatch.setattr("scansieve.export.writer._stage_viewing_copy", _boom)
+
+    master_dest = out_dir / "only.tif"
+    viewing_dest = out_dir / "only.jpg"
+    with pytest.raises(RuntimeError, match="simulated viewing encode error"):
+        export_frame_files(
+            source_path=src_path,
+            frame_geom=FrameGeometry(),
+            recipe=FrameRecipe(),
+            is_bw=False,
+            profile=ExportProfile(export_masters=True, export_viewing=True),
+            meta=FrameExportMetadata(),
+            master_dest=master_dest,
+            viewing_dest=viewing_dest,
+            use_exiftool=False,
+        )
+
+    assert not master_dest.exists()
+    assert not viewing_dest.exists()
+    assert not list(out_dir.glob("*.tmp*"))
 

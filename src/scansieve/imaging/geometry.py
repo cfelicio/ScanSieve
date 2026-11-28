@@ -12,7 +12,7 @@ import numpy as np
 if TYPE_CHECKING:
     from scansieve.imaging.loader import ImageMeta
 
-DEFAULT_INSET_PCT = 0.0085
+DEFAULT_INSET_PCT = 0.013
 DEFAULT_MAX_DESKEW_DEG = 5.0
 DARK_FRAME_MAX_TRIM = 0.16
 LOW_CROP_CONFIDENCE_REASON = "low_crop_confidence"
@@ -151,8 +151,8 @@ def _detect_edge_border_indices(
         spread = float(np.percentile(patch, 90) - np.percentile(patch, 10))
         return med, spread < 0.05
 
-    strip_w = max(2, min(5, w // 40))
-    strip_h = max(2, min(5, h // 40))
+    strip_w = max(1, min(2, w // 200))
+    strip_h = max(1, min(2, h // 200))
 
     left_ref, left_uni = _edge_ref(lum[:, :strip_w])
     right_ref, right_uni = _edge_ref(lum[:, w - strip_w :])
@@ -172,10 +172,27 @@ def _detect_edge_border_indices(
                 consec_non_border += 1
                 if consec_non_border >= 2:
                     break
-        # Require at least 2 px (or > 0.25% of span) to count as a detected border
-        min_px = max(2, int(round(length * 0.0025)))
-        if border_px < min_px:
+        if border_px < 1:
             return 0, False
+
+        # Skip any narrow (1-3 px) bright scanner-lip bevel halo immediately inside a dark holder border,
+        # or narrow dark bevel line immediately inside a white scanner border.
+        if ref < 0.08 or ref > 0.90:
+            inner_start = border_px + 3
+            inner_end = min(max_scan, inner_start + 6)
+            if inner_end > inner_start:
+                inner_med = float(np.median([np.median(get_line(j)[0]) for j in range(inner_start, inner_end)]))
+                lip_end = border_px
+                for j in range(border_px, min(max_scan, border_px + 3)):
+                    j_med = float(np.median(get_line(j)[0]))
+                    is_dark_halo = ref < 0.08 and j_med > max(0.22, inner_med + 0.12)
+                    is_white_halo = ref > 0.90 and j_med < min(0.75, inner_med - 0.12)
+                    if is_dark_halo or is_white_halo:
+                        lip_end = j + 1
+                    else:
+                        break
+                border_px = lip_end
+
         return border_px, True
 
     left_px, has_left = _scan_inward(w, max_x_scan, lambda i: (lum[:, i], grad[:, i]), left_ref, left_uni)

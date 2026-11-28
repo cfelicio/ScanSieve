@@ -566,6 +566,10 @@ class ApiRouter:
             dest = str(body.get("destination_path") if "destination_path" in body else saved.get("destination_path", "")).strip()
             raw_prof = body.get("profile") if isinstance(body.get("profile"), dict) else body
             merged_prof = {**(saved.get("profile") or {}), **{k: v for k, v in raw_prof.items() if k != "destination_path"}}
+            # Never persist transient "selection" as the default scope across sessions.
+            if merged_prof.get("scope") == "selection":
+                prev_scope = (saved.get("profile") or {}).get("scope")
+                merged_prof["scope"] = prev_scope if prev_scope and prev_scope != "selection" else "approved"
             profile = ExportProfile.model_validate(merged_prof)
             self.repo.set_setting(
                 "export_settings",
@@ -616,9 +620,18 @@ class ApiRouter:
             folder = str(body["folder"]) if body.get("folder") is not None else None
             workers = int(body["workers"]) if body.get("workers") is not None else None
 
+            saved_existing = self.repo.get_setting("export_settings", {})
+            saved_prof = dict(profile.model_dump())
+            if saved_prof.get("scope") == "selection":
+                prev_scope = (
+                    (saved_existing.get("profile") or {}).get("scope")
+                    if isinstance(saved_existing, dict)
+                    else None
+                )
+                saved_prof["scope"] = prev_scope if prev_scope and prev_scope != "selection" else "approved"
             self.repo.set_setting(
                 "export_settings",
-                {"destination_path": dest_raw, "profile": profile.model_dump()},
+                {"destination_path": dest_raw, "profile": saved_prof},
             )
             run_id = create_export_run_record(
                 repo=self.repo,
