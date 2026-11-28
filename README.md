@@ -5,12 +5,13 @@
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-3776AB.svg)](pyproject.toml)
 
-**Open-source, local-first, true 16-bit archival processor for digitized analog film scans.**
+**Open-source, local-first, 16-bit archival processor for digitized analog film scans.**
 
-Built for **Nikon Coolscan** (LS-4000 / LS-5000 / LS-8000 / LS-9000 `.NEF` & `.TIFF`), **Epson Perfection flatbeds** (V600 / V700 / V800 / V850), **VueScan**, and **SilverFast** workflows. ScanSieve automates border cropping, deskew straightening, multi-frame strip splitting, B&W and C-41 color negative inversion, upright rotation and quartz camera date-stamp OCR via optional local Vision AI (`llama.cpp` + `Qwen3-VL` / `Qwen2.5-VL`), interactive before/after review, and parallel resumable export of lossless 16-bit ICC archival TIFF masters plus sRGB viewing copies ready for **Immich**, **Lightroom**, **DigiKam**, or **PhotoPrism**.
+> **Alpha Software Notice:** ScanSieve is early alpha software provided "as is" without warranty of any kind. Features, file layouts, and database schemas may change between releases. Use at your own risk, test on copies of your files first, and always keep independent backups of your original scans.
+
+Built for **Nikon Coolscan** (LS-4000 / LS-5000 / LS-8000 / LS-9000 `.NEF` & `.TIFF`), **Epson Perfection flatbeds** (V600 / V700 / V800 / V850), **VueScan**, and **SilverFast** workflows. ScanSieve automates border cropping, deskew straightening, multi-frame strip splitting, B&W and C-41 color negative inversion, upright rotation and quartz camera date-stamp OCR via optional local Vision AI (`llama.cpp` + `Qwen3-VL` / `Qwen2.5-VL`), interactive before/after review, and parallel resumable export of lossless 16-bit ICC archival TIFF masters plus sRGB viewing copies for **Immich**, **Lightroom**, **DigiKam**, or **PhotoPrism**.
 
 <img width="3838" height="1796" alt="Screenshot 2026-11-27 083700" src="https://github.com/user-attachments/assets/14090294-585a-41dd-84ba-0def85908d5c" />
-
 
 ---
 
@@ -24,16 +25,16 @@ Prebuilt standalone bundles for **Windows (`x64`)**, **macOS (`Apple Silicon arm
 
 ---
 
-## Key Features & Safety Guarantees
+## Key Features
 
-- **Strict Read-Only Source Policy:** ScanSieve never modifies, renames, moves, or deletes your original `.NEF` / `.TIFF` scan files. Unmounted or offline drives mark catalog records `offline` without purging edits.
-- **True 16-Bit Math End-to-End:** Pixel geometry (crop, deskew, rotation), negative inversion (`Dmin` film-base normalization), and tonal adjustments run in `float32` `[0.0, 1.0]` derived from native `uint16` and write back to `uint16` 16-bit TIFFs.
-- **Nikon Coolscan `.NEF` SubIFD + Root-IFD Inheritance:** Automatically enumerates all root pages and `SubIFDs`, selects the largest full-resolution 16-bit plane, strips extra infrared (`RGBI`) channels cleanly for processing, and inherits root-IFD ICC profiles (e.g. `Nikon Adobe RGB 4.0.0.3000`), scanner tags, DPI, and normalized dot-delimited timestamps (`2015.08.05 19.40.44`).
-- **LittleCMS2 Color Management:** Browser previews, VLM inputs, and viewing copies (`JPEG`, `AVIF`, `WebP`) convert accurately from the source ICC profile to sRGB via `Pillow.ImageCms`; 16-bit archival TIFF masters preserve the original embedded ICC profile byte-for-byte.
-- **Single Shared Render Engine (WYSIWYG):** The web UI's live Before/After slider and the 16-bit archival exporter invoke the exact same `apply_recipe` pipeline.
+- **Non-Destructive Source Handling:** ScanSieve is designed to treat your original `.NEF` / `.TIFF` scan files as read-only rather than modifying, renaming, moving, or deleting them. Unmounted or offline drives mark catalog records `offline` instead of purging edits.
+- **16-Bit Processing End-to-End:** Pixel geometry (crop, deskew, rotation), negative inversion (`Dmin` film-base normalization), and tonal adjustments run in `float32` `[0.0, 1.0]` derived from native `uint16` and write back to `uint16` 16-bit TIFFs.
+- **Nikon Coolscan `.NEF` SubIFD + Root-IFD Inheritance:** Enumerates root pages and `SubIFDs`, selects the largest full-resolution 16-bit plane, strips extra infrared (`RGBI`) channels for processing, and inherits root-IFD ICC profiles (e.g. `Nikon Adobe RGB 4.0.0.3000`), scanner tags, DPI, and normalized dot-delimited timestamps (`2015.08.05 19.40.44`).
+- **LittleCMS2 Color Management:** Browser previews, VLM inputs, and viewing copies (`JPEG`, `AVIF`, `WebP`) convert from the source ICC profile to sRGB via `Pillow.ImageCms`; 16-bit archival TIFF masters retain the original embedded ICC profile bytes.
+- **Shared Render Engine (WYSIWYG):** The web UI's live Before/After slider and the 16-bit archival exporter invoke the same `apply_recipe` pipeline.
 - **`1:N` Virtual Frame Model:** One flatbed strip scan maps to `N` independent virtual frames with separate crop boxes, deskew angles, orientations, tonal recipes, and dates.
-- **Loopback-Only Web UI:** Pure Python stdlib `ThreadingHTTPServer` bound strictly to `127.0.0.1` with Host-header validation and zero Node.js build dependencies.
-- **Atomic & Resumable Exports:** Every output file is written to a sibling temp file and atomically renamed. Interrupted or partially failed export runs can be retried cleanly (`--retry <run_id>`) without re-exporting completed frames.
+- **Loopback-Only Web UI:** Pure Python stdlib `ThreadingHTTPServer` bound to `127.0.0.1` with Host-header validation and zero Node.js build dependencies.
+- **Staged & Resumable Exports:** Output files are written to sibling temp files before being renamed into place. Interrupted or partially failed export runs can be retried (`--retry <run_id>`) without re-exporting completed frames.
 
 ---
 
@@ -43,13 +44,13 @@ Prebuilt standalone bundles for **Windows (`x64`)**, **macOS (`Apple Silicon arm
 | --- | --- | --- | --- |
 | **Nikon Coolscan / Nikon Scan 4.x** | `.NEF`, `.TIFF` | 16-bit RGB/RGBI inside `SubIFD` | Inherits `Nikon Adobe RGB 4.0.0.3000`, `Make`, `Model`, `Software`, `DPI`, and dot-format `DateTime` from `Page 0` |
 | **Epson V600 / V850 / Epson Scan** | `.TIFF` | 16-bit RGB on `Page 0` (single or multi-frame strip) | Splits multi-frame 35mm / 120 film strips into `N` virtual frames |
-| **VueScan / SilverFast** | `.TIFF` | 16-bit / 8-bit RGB or RGBI | Slices 4th IR channel cleanly; preserves embedded ICC & DPI |
+| **VueScan / SilverFast** | `.TIFF` | 16-bit / 8-bit RGB or RGBI | Slices 4th IR channel; preserves embedded ICC & DPI |
 
 ---
 
 ## Hardware Acceleration Matrix (Local AI Runtime)
 
-ScanSieve's optional Vision-Language Model runtime (`llama.cpp` `llama-server` + quantized Qwen3-VL / Qwen2.5-VL GGUF) is downloaded on demand into `data/runtime/` with SHA256 verification—no PyTorch required.
+ScanSieve's optional Vision-Language Model runtime (`llama.cpp` `llama-server` + quantized Qwen3-VL / Qwen2.5-VL GGUF) is downloaded on demand into `data/runtime/` with SHA256 verification (no PyTorch required).
 
 | Platform | Arch | Backends | Notes |
 | --- | --- | --- | --- |
@@ -76,7 +77,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e ".[test]"
 ```
 
-*(Optional)* Install [ExifTool](https://exiftool.org/) on `PATH` for maximum Lightroom / Immich / DigiKam metadata compatibility. When `exiftool` is absent, ScanSieve automatically uses its built-in pure-Python TIFF `ExifIFD` / Pillow EXIF + XMP writer.
+*(Optional)* Install [ExifTool](https://exiftool.org/) on `PATH` for broader Lightroom / Immich / DigiKam metadata compatibility. When `exiftool` is absent, ScanSieve falls back to its built-in pure-Python TIFF `ExifIFD` / Pillow EXIF + XMP writer.
 
 ### 2. Launch the Web Review UI
 
@@ -105,7 +106,7 @@ scansieve analyze-geometry
 scansieve ai download --backend auto --model default
 scansieve analyze-ai
 
-# 5. Open the interactive darkroom review UI on http://127.0.0.1:8420
+# 5. Open the interactive darkroom review UI on [http://127.0.0.1:8420](http://127.0.0.1:8420)
 scansieve serve --open
 
 # 6. Export 16-bit Adobe Deflate TIFF masters + sRGB JPEG viewing copies (preserves input folder structure by default)
@@ -165,5 +166,7 @@ scansieve/
 ## License & Third-Party Notices
 
 ScanSieve is licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](LICENSE).
+
+This software is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**, without even the implied warranty of merchantability or fitness for a particular purpose.
 
 For licenses covering bundled Python libraries and optional on-demand AI runtime/model downloads, see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
