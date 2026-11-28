@@ -9,6 +9,9 @@
 
 Built for **Nikon Coolscan** (LS-4000 / LS-5000 / LS-8000 / LS-9000 `.NEF` & `.TIFF`), **Epson Perfection flatbeds** (V600 / V700 / V800 / V850), **VueScan**, and **SilverFast** workflows. ScanSieve automates border cropping, deskew straightening, multi-frame strip splitting, B&W and C-41 color negative inversion, upright rotation and quartz camera date-stamp OCR via optional local Vision AI (`llama.cpp` + `Qwen3-VL` / `Qwen2.5-VL`), interactive before/after review, and parallel resumable export of lossless 16-bit ICC archival TIFF masters plus sRGB viewing copies ready for **Immich**, **Lightroom**, **DigiKam**, or **PhotoPrism**.
 
+<img width="3838" height="1796" alt="Screenshot 2026-11-27 083700" src="https://github.com/user-attachments/assets/14090294-585a-41dd-84ba-0def85908d5c" />
+
+
 ---
 
 ## Portable Download (No Python Required)
