@@ -26,7 +26,7 @@ from scansieve.web.app import run_server
 app = typer.Typer(
     name="scansieve",
     no_args_is_help=True,
-    help="ScanSieve — local-first 16-bit film scan processor.",
+    help="ScanSieve: local-first 16-bit film scan processor.",
 )
 
 ai_app = typer.Typer(
@@ -535,6 +535,12 @@ def export_cmd(
         f"(failed: {summary.failed_items}, skipped already-done: {summary.skipped_done})"
     )
     typer.echo(f"Elapsed        : {summary.elapsed_ms:.2f} ms")
+    if summary.skipped_offline_count > 0:
+        typer.secho(
+            summary.warning_message
+            or f"Warning: skipped {summary.skipped_offline_count} frame(s) from offline source folder(s).",
+            fg=typer.colors.YELLOW,
+        )
     if summary.failed_items > 0:
         typer.secho(
             f"Some items failed. Retry failed items with: scansieve export --retry {summary.run_id}",
@@ -547,3 +553,7 @@ def main() -> None:
     """CLI entry point."""
     multiprocessing.freeze_support()
     app()
+
+
+if __name__ == "__main__":
+    main()

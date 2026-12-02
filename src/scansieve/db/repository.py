@@ -151,6 +151,48 @@ class CatalogRepository:
                     (1 if is_online else 0, root_id),
                 )
 
+    def delete_root(self, root_id: int) -> dict[str, Any] | None:
+        """Remove a root and its cataloged source_files/frames (never touches source files on disk)."""
+        with self.connection() as conn:
+            root_row = conn.execute(
+                "SELECT id, path, label FROM roots WHERE id = ?",
+                (root_id,),
+            ).fetchone()
+            if root_row is None:
+                return None
+
+            sf_rows = conn.execute(
+                "SELECT id, preview_rel_path, proxy_rel_path FROM source_files WHERE root_id = ?",
+                (root_id,),
+            ).fetchall()
+            frame_rows = conn.execute(
+                """
+                SELECT f.id
+                FROM frames f
+                JOIN source_files sf ON sf.id = f.source_file_id
+                WHERE sf.root_id = ?
+                """,
+                (root_id,),
+            ).fetchall()
+
+            preview_rel_paths: list[str] = []
+            for sf in sf_rows:
+                if sf["preview_rel_path"]:
+                    preview_rel_paths.append(str(sf["preview_rel_path"]))
+                if sf["proxy_rel_path"]:
+                    preview_rel_paths.append(str(sf["proxy_rel_path"]))
+
+            frame_ids = [int(r["id"]) for r in frame_rows]
+            conn.execute("DELETE FROM roots WHERE id = ?", (root_id,))
+
+        return {
+            "id": int(root_row["id"]),
+            "path": str(root_row["path"]),
+            "label": str(root_row["label"] or ""),
+            "frame_ids": frame_ids,
+            "preview_rel_paths": preview_rel_paths,
+        }
+
     def get_source_snapshots_for_root(self, root_id: int) -> dict[str, SourceFileSnapshot]:
         """Return existing source files keyed by rel_path for incremental scanning."""
         with self.connection() as conn:
@@ -519,13 +561,7 @@ class CatalogRepository:
                        sf.width, sf.height, sf.scanner_make, sf.scanner_model
                 FROM source_files sf
                 WHERE sf.status = 'active'
-                  AND (
-                      NOT EXISTS (SELECT 1 FROM frames f WHERE f.source_file_id = sf.id)
-                      OR EXISTS (
-                          SELECT 1 FROM frames f
-                          WHERE f.source_file_id = sf.id AND f.recipe_json = '{}'
-                      )
-                  )
+                  AND sf.geometry_analyzed_at IS NULL
                 ORDER BY sf.id ASC
                 """
             ).fetchall()
@@ -543,8 +579,8 @@ class CatalogRepository:
         now = utc_now_iso()
         with self.connection() as conn:
             conn.execute(
-                "UPDATE source_files SET is_multiframe = ? WHERE id = ?",
-                (1 if is_multiframe else 0, source_file_id),
+                "UPDATE source_files SET is_multiframe = ?, geometry_analyzed_at = ? WHERE id = ?",
+                (1 if is_multiframe else 0, now, source_file_id),
             )
             for frame in frames:
                 reasons_json = json.dumps(list(frame.review_reasons))
@@ -1162,11 +1198,18 @@ class CatalogRepository:
         rotation_deg: int = 0,
         is_bw: bool = False,
         is_uninverted_neg: bool = False,
-        recipe_json: str = "{}",
+        recipe_json: str | None = None,
     ) -> dict[str, Any]:
         """Append a new virtual frame box onto an existing source file."""
+        from scansieve.imaging.pipeline import FrameRecipe
+
+        effective_recipe = recipe_json if recipe_json is not None else FrameRecipe().model_dump_json()
         now = utc_now_iso()
         with self.connection() as conn:
+            conn.execute(
+                "UPDATE source_files SET geometry_analyzed_at = COALESCE(geometry_analyzed_at, ?) WHERE id = ?",
+                (now, source_file_id),
+            )
             row = conn.execute(
                 "SELECT COALESCE(MAX(frame_index), -1) AS max_idx FROM frames WHERE source_file_id = ?",
                 (source_file_id,),
@@ -1199,7 +1242,7 @@ class CatalogRepository:
                     int(rotation_deg) % 360,
                     1 if is_bw else 0,
                     1 if is_uninverted_neg else 0,
-                    recipe_json,
+                    effective_recipe,
                     now,
                 ),
             )
@@ -1431,16 +1474,17 @@ class CatalogRepository:
                     ),
                 )
 
-    def list_frames_for_export(
+    def _build_export_where(
         self,
         *,
         scope: str = "approved",
         frame_ids: list[int] | None = None,
         root_id: int | None = None,
         folder: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """Return active frame + source records matching an export scope."""
+        online_only: bool = True,
+    ) -> tuple[str, list[Any]] | None:
         clauses: list[str] = ["sf.status = 'active'"]
+        clauses.append("r.is_online = 1" if online_only else "r.is_online = 0")
         params: list[Any] = []
 
         if scope == "approved":
@@ -1450,7 +1494,7 @@ class CatalogRepository:
         elif scope == "selection":
             clean_ids = [int(fid) for fid in (frame_ids or [])]
             if not clean_ids:
-                return []
+                return None
             placeholders = ",".join("?" for _ in clean_ids)
             clauses.append(f"f.id IN ({placeholders})")
             params.extend(clean_ids)
@@ -1460,12 +1504,68 @@ class CatalogRepository:
         if root_id is not None:
             clauses.append("sf.root_id = ?")
             params.append(root_id)
-        if folder is not None and folder != "":
-            esc = self._escape_like(folder.strip("/"))
-            clauses.append("sf.rel_path LIKE ? ESCAPE '\\'")
-            params.append(f"{esc}/%")
+        if folder is not None:
+            clean_folder = folder.strip("/")
+            if clean_folder in ("", "."):
+                clauses.append("INSTR(sf.rel_path, '/') = 0")
+            else:
+                esc = self._escape_like(clean_folder)
+                clauses.append("sf.rel_path LIKE ? ESCAPE '\\'")
+                params.append(f"{esc}/%")
 
-        where_sql = " AND ".join(clauses)
+        return " AND ".join(clauses), params
+
+    def count_offline_frames_for_export(
+        self,
+        *,
+        scope: str = "approved",
+        frame_ids: list[int] | None = None,
+        root_id: int | None = None,
+        folder: str | None = None,
+    ) -> int:
+        """Count matching frames whose parent source root is currently offline."""
+        built = self._build_export_where(
+            scope=scope,
+            frame_ids=frame_ids,
+            root_id=root_id,
+            folder=folder,
+            online_only=False,
+        )
+        if built is None:
+            return 0
+        where_sql, params = built
+        with self.connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS c
+                FROM frames f
+                JOIN source_files sf ON sf.id = f.source_file_id
+                JOIN roots r ON r.id = sf.root_id
+                WHERE {where_sql}
+                """,
+                params,
+            ).fetchone()
+        return int(row["c"] if row is not None else 0)
+
+    def list_frames_for_export(
+        self,
+        *,
+        scope: str = "approved",
+        frame_ids: list[int] | None = None,
+        root_id: int | None = None,
+        folder: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return active online frame + source records matching an export scope."""
+        built = self._build_export_where(
+            scope=scope,
+            frame_ids=frame_ids,
+            root_id=root_id,
+            folder=folder,
+            online_only=True,
+        )
+        if built is None:
+            return []
+        where_sql, params = built
         with self.connection() as conn:
             rows = conn.execute(
                 f"""
@@ -1561,16 +1661,23 @@ class CatalogRepository:
         *,
         status: str,
         error_message: str | None = None,
+        master_path: str | None = None,
+        viewing_path: str | None = None,
     ) -> None:
-        """Persist completion or failure status for one export item."""
+        """Persist completion or failure status (and optional committed paths) for one export item."""
+        sets = ["status = ?", "error_message = ?", "updated_at = ?"]
+        params: list[Any] = [status, error_message, utc_now_iso()]
+        if master_path is not None:
+            sets.append("master_path = ?")
+            params.append(master_path)
+        if viewing_path is not None:
+            sets.append("viewing_path = ?")
+            params.append(viewing_path)
+        params.append(item_id)
         with self.connection() as conn:
             conn.execute(
-                """
-                UPDATE export_items
-                SET status = ?, error_message = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (status, error_message, utc_now_iso(), item_id),
+                f"UPDATE export_items SET {', '.join(sets)} WHERE id = ?",
+                params,
             )
 
     def prepare_export_retry(self, run_id: int) -> int:

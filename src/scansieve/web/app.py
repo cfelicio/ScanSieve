@@ -59,6 +59,36 @@ def is_valid_loopback_host(host_header: str | None) -> bool:
     return True
 
 
+def is_valid_loopback_origin(origin_header: str | None, expected_port: int) -> bool:
+    """Validate HTTP Origin header strictly against loopback + bound port."""
+    if not origin_header:
+        return False
+    candidate = origin_header.strip()
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    hostname = (parsed.hostname or "").lower()
+    if hostname not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme.lower() == "https" else 80
+    return port == expected_port
+
+
+class _RequestBodyError(Exception):
+    """HTTP request body framing/size error requiring connection close."""
+
+    def __init__(self, message: str, status: HTTPStatus) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class ScanSieveHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer bound strictly to 127.0.0.1 with shared catalog & caches."""
 
@@ -124,13 +154,18 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         *,
         cache_control: str = "no-store",
         send_body: bool = True,
+        close_connection: bool = False,
     ) -> None:
         try:
+            if close_connection:
+                self.close_connection = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache_control)
             self.send_header("X-Content-Type-Options", "nosniff")
+            if close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             if send_body and body:
                 self.wfile.write(body)
@@ -153,19 +188,62 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         self._send_bytes(HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", payload)
         return False
 
+    def _check_csrf(self, method: str) -> bool:
+        """Enforce Origin, Sec-Fetch-Site, and Content-Type on state-changing API calls."""
+        if method not in ("POST", "PATCH", "PUT", "DELETE"):
+            return True
+
+        origin = self.headers.get("Origin")
+        if origin is not None and not is_valid_loopback_origin(origin, self.server.server_port):
+            payload = json.dumps({"error": "Forbidden: cross-origin request rejected"}).encode("utf-8")
+            self._send_bytes(HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", payload)
+            return False
+
+        sec_fetch_site = self.headers.get("Sec-Fetch-Site")
+        if sec_fetch_site is not None:
+            if sec_fetch_site.strip().lower() not in ("same-origin", "none"):
+                payload = json.dumps(
+                    {"error": "Forbidden: cross-site Sec-Fetch-Site header rejected"}
+                ).encode("utf-8")
+                self._send_bytes(HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", payload)
+                return False
+
+        require_json_ct = method in ("POST", "PATCH", "PUT")
+        if method == "DELETE":
+            raw_len = (self.headers.get("Content-Length") or "").strip()
+            if raw_len and raw_len != "0":
+                require_json_ct = True
+        if require_json_ct:
+            ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ct != "application/json":
+                payload = json.dumps(
+                    {"error": "Unsupported Media Type: Content-Type must be application/json"}
+                ).encode("utf-8")
+                self._send_bytes(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    "application/json; charset=utf-8",
+                    payload,
+                )
+                return False
+        return True
+
     def _read_request_body(self) -> bytes:
         raw_len = self.headers.get("Content-Length")
-        if not raw_len:
+        if raw_len is None or not raw_len.strip():
             return b""
         try:
-            length = int(raw_len)
-        except ValueError:
-            return b""
-        if length <= 0:
+            length = int(raw_len.strip())
+        except ValueError as exc:
+            raise _RequestBodyError("Invalid Content-Length header", HTTPStatus.BAD_REQUEST) from exc
+        if length < 0:
+            raise _RequestBodyError("Invalid negative Content-Length header", HTTPStatus.BAD_REQUEST)
+        if length == 0:
             return b""
         # Guard against unreasonable payloads (> 8 MiB JSON)
         if length > 8 * 1024 * 1024:
-            raise ValueError("Request payload too large")
+            raise _RequestBodyError(
+                "Request payload too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+            )
         return self.rfile.read(length)
 
     def _serve_static(self, req_path: str, *, send_body: bool = True) -> None:
@@ -219,15 +297,18 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         req_path = parsed.path
 
         if req_path.startswith("/api/"):
+            if not self._check_csrf(method):
+                return
             try:
                 raw_body = self._read_request_body() if method in ("POST", "PATCH", "PUT") else b""
-            except ValueError as exc:
+            except _RequestBodyError as exc:
                 payload = json.dumps({"error": str(exc)}).encode("utf-8")
                 self._send_bytes(
-                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    exc.status,
                     "application/json; charset=utf-8",
                     payload,
                     send_body=send_body,
+                    close_connection=True,
                 )
                 return
 

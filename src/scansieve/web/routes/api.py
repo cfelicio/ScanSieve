@@ -21,11 +21,15 @@ from scansieve.ai.runtime import (
     get_runtime_status,
     load_ai_settings,
     save_ai_settings,
+    validate_http_url,
 )
 from scansieve.config import AppPaths, PREVIEW_JPEG_MAX_EDGE, PREVIEW_JPEG_QUALITY
 from scansieve.db.repository import CatalogRepository, FrameAnalysisPayload
 from scansieve.export.profile import ExportProfile
-from scansieve.export.runner import create_export_run_record, preview_export_paths
+from scansieve.export.runner import (
+    create_export_run_with_stats,
+    preview_export_paths,
+)
 from scansieve.export.writer import get_export_capabilities
 from scansieve.imaging.color import _resize_max_edge, get_srgb_icc_bytes, to_srgb_uint8
 from scansieve.imaging.detect import detect_image_state
@@ -41,6 +45,7 @@ from scansieve.web.cache import (
 from scansieve.web.fs import create_directory, filesystem_roots, list_directory
 from scansieve.web.jobs import BackgroundJobRunner
 
+_RE_ROOT_ID = re.compile(r"^/api/roots/(\d+)$")
 _RE_ROOT_RESCAN = re.compile(r"^/api/roots/(\d+)/rescan$")
 _RE_JOB_ID = re.compile(r"^/api/jobs/(\d+)$")
 _RE_FRAME_ID = re.compile(r"^/api/frames/(\d+)$")
@@ -170,7 +175,7 @@ class ApiRouter:
             return error_response(f"Method {method} not allowed", HTTPStatus.METHOD_NOT_ALLOWED)
         except LookupError as exc:
             return error_response(str(exc), HTTPStatus.NOT_FOUND)
-        except (ValueError, ValidationError) as exc:
+        except (ValueError, TypeError, ValidationError) as exc:
             return error_response(str(exc), HTTPStatus.BAD_REQUEST)
         except FileNotFoundError as exc:
             return error_response(str(exc), HTTPStatus.NOT_FOUND)
@@ -497,6 +502,12 @@ class ApiRouter:
         if path == "/api/ai/settings":
             existing = load_ai_settings(self.repo).model_dump()
             merged = {**existing, **body}
+            if body.get("clear_external_api_key") is True:
+                merged["external_api_key"] = ""
+            elif "external_api_key" not in body or body["external_api_key"] is None:
+                merged["external_api_key"] = existing["external_api_key"]
+            merged.pop("clear_external_api_key", None)
+            merged.pop("has_external_api_key", None)
             updated = AiRuntimeSettings.model_validate(merged)
             save_ai_settings(self.repo, updated)
             running, port = self.job_runner.get_llama_server_info()
@@ -532,7 +543,7 @@ class ApiRouter:
             reanalyze = bool(body.get("reanalyze", False))
             endpoint_url = body.get("endpoint_url")
             if endpoint_url is not None:
-                endpoint_url = str(endpoint_url).strip() or None
+                endpoint_url = validate_http_url(str(endpoint_url), allow_empty=True) or None
             model_name = body.get("model_name")
             if model_name is not None:
                 model_name = str(model_name).strip() or None
@@ -633,7 +644,7 @@ class ApiRouter:
                 "export_settings",
                 {"destination_path": dest_raw, "profile": saved_prof},
             )
-            run_id = create_export_run_record(
+            run_id, skipped_offline = create_export_run_with_stats(
                 repo=self.repo,
                 destination_dir=dest_raw,
                 profile=profile,
@@ -641,11 +652,22 @@ class ApiRouter:
                 root_id=root_id,
                 folder=folder,
             )
-            job_id = self.job_runner.submit_export_run(run_id, workers=workers)
+            job_id = self.job_runner.submit_export_run(
+                run_id,
+                workers=workers,
+                skipped_offline_count=skipped_offline,
+            )
+            warning = (
+                f"Skipped {skipped_offline} frame(s) from offline source folder(s)."
+                if skipped_offline > 0
+                else None
+            )
             return json_response(
                 {
                     "run": self.repo.get_export_run(run_id),
                     "job": self.repo.get_job(job_id),
+                    "skipped_offline_count": skipped_offline,
+                    "warning": warning,
                 },
                 status=HTTPStatus.ACCEPTED,
             )
@@ -764,6 +786,29 @@ class ApiRouter:
         return json_response(updated)
 
     def _handle_delete(self, path: str) -> ApiResponse:
+        if m := _RE_ROOT_ID.match(path):
+            root_id = int(m.group(1))
+            removed = self.repo.delete_root(root_id)
+            if removed is None:
+                raise LookupError(f"Root {root_id} not found")
+            invalidate_thumbnails(self.paths, removed["frame_ids"])
+            previews_root = self.paths.previews_dir.resolve()
+            for rel_p in removed["preview_rel_paths"]:
+                try:
+                    candidate = (self.paths.data_dir / rel_p).resolve()
+                    if candidate.is_relative_to(previews_root) and candidate.is_file():
+                        candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.proxy_cache.clear()
+            return json_response(
+                {
+                    "deleted_root_id": root_id,
+                    "path": removed["path"],
+                    "removed_frames": len(removed["frame_ids"]),
+                }
+            )
+
         m = _RE_FRAME_ID.match(path)
         if not m:
             raise LookupError(f"Unknown API endpoint: {path}")

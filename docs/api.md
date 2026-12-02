@@ -5,6 +5,7 @@ ScanSieve exposes a local-only HTTP/1.1 REST API via Python's standard-library `
 ## Security Invariants
 - **Loopback Binding:** The server binds exclusively to `127.0.0.1`.
 - **Host-Header Validation:** Every request must include a loopback `Host` header (`127.0.0.1`, `localhost`, or `[::1]`, with optional `:port`). Non-loopback or missing `Host` headers are rejected with `403 Forbidden`.
+- **CSRF Protection:** State-changing `/api/*` requests (`POST`, `PATCH`, `PUT`, `DELETE`) enforce loopback+port `Origin` (when present), `Sec-Fetch-Site` (`same-origin` or `none`, when present), and `Content-Type: application/json` (`415 Unsupported Media Type` otherwise) for body-bearing requests.
 - **Read-Only Sources:** No endpoint modifies, renames, moves, or deletes original scan files. All edits persist solely in `data/catalog.db` and cached previews in `data/previews/`.
 
 ---
@@ -73,6 +74,9 @@ Registers a folder root and triggers a background scan job (followed automatical
 #### `POST /api/roots/{id}/rescan`
 Triggers an incremental rescan + geometry pass for an existing root. Returns `202 Accepted`.
 
+#### `DELETE /api/roots/{id}`
+Removes a configured root and its cataloged source/frame records from `catalog.db`, cleaning up cached previews and thumbnails inside `data/` without modifying or deleting any original scan files on disk. Returns `200 OK` with `{"deleted_root_id", "path", "removed_frames"}` (`404 Not Found` if missing).
+
 #### `GET /api/fs/roots`
 Returns browsable local filesystem roots (Home directory plus Windows drive letters or `/`) for the web UI folder picker.
 
@@ -95,10 +99,13 @@ Triggers a background VLM orientation & quartz date OCR job across unanalyzed fr
 ### AI Runtime & Settings
 
 #### `GET /api/ai/status`
-Returns detected hardware capabilities (`cuda`, `vulkan`, `metal`, `cpu`), installed runtime/model paths, persisted AI settings, manifest options, `unanalyzed_count`, and live `llama-server` status.
+Returns detected hardware capabilities (`cuda`, `vulkan`, `metal`, `cpu`), installed runtime/model paths, persisted AI settings (with `has_external_api_key: bool` instead of the raw API key), manifest options, `unanalyzed_count`, and live `llama-server` status.
 
 #### `POST /api/ai/settings`
-Validates and persists AI runtime configuration (`mode`: `managed|external|disabled`, `backend`, `model_profile`, `external_base_url`, `external_model`, `confidence_threshold`, `corner_zoom`).
+Validates and persists AI runtime configuration (`mode`: `managed|external|disabled`, `backend`, `model_profile`, `external_base_url` strictly `http://`/`https://`, `external_model`, `external_api_key` preserved when omitted, `confidence_threshold`, `corner_zoom`).
+
+#### `GET /api/crop/settings` & `POST /api/crop/settings`
+Reads or persists the default Inspector crop aspect ratio mode (`{"aspect_mode": "keep|free|3:2|4:3|..."}`).
 
 #### `POST /api/ai/download`
 Queues a background `ai_download` job downloading and SHA256-verifying the selected `llama-server` binary and VLM GGUF + `mmproj` into `data/runtime/`. Optional body: `{"backend": "auto", "model_profile": "default", "force": false}`. Returns `202 Accepted`.

@@ -176,8 +176,13 @@ async function refreshRoots() {
   renderRootsTree();
 }
 
+let refreshFramesSeq = 0;
+let openInspectorSeq = 0;
+
 async function refreshFrames() {
+  const reqSeq = ++refreshFramesSeq;
   const data = await api.fetchFrames(buildFrameQueryParams());
+  if (reqSeq !== refreshFramesSeq) return;
   state.frames = data.items || [];
   state.total = data.total || 0;
   state.page = data.page || 1;
@@ -246,7 +251,41 @@ function renderRootsTree() {
       }
     });
 
-    row.append(rootBtn, rescanBtn);
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-ghost btn-xs";
+    removeBtn.title = "Remove folder from catalog (keeps original files on disk)";
+    removeBtn.setAttribute("aria-label", `Remove ${root.label || root.path} from catalog`);
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const label = root.label || root.path;
+      openConfirmDialog({
+        title: "Remove Folder from Catalog?",
+        body: `Remove "${label}" from ScanSieve's catalog? Your original scan files on disk will NOT be modified or deleted. Cached previews and unexported edits for this folder will be cleared.`,
+        confirmLabel: "Remove Folder",
+        onConfirm: async () => {
+          await api.deleteRoot(root.id);
+          if (state.rootId === root.id) {
+            state.rootId = null;
+            state.folder = null;
+            state.page = 1;
+          }
+          if (state.activeFrame && state.activeFrame.source && state.activeFrame.source.root_id === root.id) {
+            state.activeFrameId = null;
+            state.activeFrame = null;
+            if (state.view === "inspector") {
+              switchView("grid");
+            }
+          }
+          state.selectedIds.clear();
+          await Promise.all([refreshRoots(), refreshFrames(), refreshGeometryStatus()]);
+          showToast(`Removed "${label}" from catalog (original files untouched)`);
+        },
+      });
+    });
+
+    row.append(rootBtn, rescanBtn, removeBtn);
     group.appendChild(row);
 
     const folders = root.folders || [];
@@ -394,6 +433,9 @@ function updateBatchBar() {
 }
 
 function switchView(view) {
+  if (view !== "inspector") {
+    flushPendingRecipeSave();
+  }
   state.view = view;
   el.btnViewGrid.classList.toggle("active", view === "grid");
   el.btnViewInspector.classList.toggle("active", view === "inspector");
@@ -414,6 +456,9 @@ function switchView(view) {
 }
 
 async function openInspector(frameId) {
+  flushPendingRecipeSave();
+  const reqSeq = ++openInspectorSeq;
+  state.activeFrameId = frameId;
   state.view = "inspector";
   el.btnViewGrid.classList.remove("active");
   el.btnViewInspector.classList.add("active");
@@ -423,6 +468,7 @@ async function openInspector(frameId) {
 
   try {
     const detail = await api.fetchFrameDetail(frameId);
+    if (reqSeq !== openInspectorSeq) return;
     state.activeFrameId = detail.id;
     state.activeFrame = detail;
     renderInspectorPanel(detail);
@@ -440,6 +486,7 @@ async function openInspector(frameId) {
       );
     }
   } catch (err) {
+    if (reqSeq !== openInspectorSeq) return;
     showToast(`Failed to load frame: ${err.message}`);
   }
 }
@@ -521,12 +568,12 @@ function renderInspectorPanel(frame) {
   // Source metadata
   const src = frame.source || {};
   const metaPairs = [
-    ["Dimensions", src.width && src.height ? `${src.width} × ${src.height} px` : "—"],
-    ["Bit Depth", src.bit_depth ? `${src.bit_depth}-bit (${src.channels} ch)` : "—"],
+    ["Dimensions", src.width && src.height ? `${src.width} × ${src.height} px` : "-"],
+    ["Bit Depth", src.bit_depth ? `${src.bit_depth}-bit (${src.channels} ch)` : "-"],
     ["ICC Profile", src.icc_name || "sRGB / none"],
-    ["Scanner", [src.scanner_make, src.scanner_model].filter(Boolean).join(" ") || "—"],
-    ["Software", src.scanner_software || "—"],
-    ["Scan Time", src.scan_datetime || "—"],
+    ["Scanner", [src.scanner_make, src.scanner_model].filter(Boolean).join(" ") || "-"],
+    ["Software", src.scanner_software || "-"],
+    ["Scan Time", src.scan_datetime || "-"],
   ];
   if (frame.vlm_notes) {
     metaPairs.push(["VLM Notes", frame.vlm_notes]);
@@ -578,18 +625,45 @@ const previewRecipeDebounced = debounce(() => {
   canvasCtrl.updateAfterImage(api.renderUrl(state.activeFrame.id, "after", recipe, { is_bw: isBw }));
 }, 90);
 
-const saveRecipeDebounced = debounce(async () => {
-  if (!state.activeFrame) return;
-  const recipe = readRecipeFromUI();
-  const isBw = el.chkIsBw.checked;
+let pendingRecipeSave = null;
+
+async function commitRecipeSave(frameId, payload) {
   try {
-    const updated = await api.patchFrame(state.activeFrame.id, { recipe, is_bw: isBw });
-    state.activeFrame = updated;
+    const updated = await api.patchFrame(frameId, payload);
+    if (state.activeFrameId === updated.id) {
+      state.activeFrame = updated;
+    }
     syncListFrame(updated);
   } catch (err) {
     showToast(`Failed saving tone: ${err.message}`);
   }
-}, 260);
+}
+
+function flushPendingRecipeSave() {
+  if (!pendingRecipeSave) return;
+  const { timerId, frameId, payload } = pendingRecipeSave;
+  clearTimeout(timerId);
+  pendingRecipeSave = null;
+  commitRecipeSave(frameId, payload);
+}
+
+function saveRecipeDebounced() {
+  if (state.activeFrameId === null) return;
+  const targetFrameId = state.activeFrameId;
+  const payload = { recipe: readRecipeFromUI(), is_bw: el.chkIsBw.checked };
+  if (pendingRecipeSave && pendingRecipeSave.frameId !== targetFrameId) {
+    flushPendingRecipeSave();
+  } else if (pendingRecipeSave) {
+    clearTimeout(pendingRecipeSave.timerId);
+  }
+  const timerId = setTimeout(() => {
+    if (!pendingRecipeSave || pendingRecipeSave.timerId !== timerId) return;
+    const item = pendingRecipeSave;
+    pendingRecipeSave = null;
+    commitRecipeSave(item.frameId, item.payload);
+  }, 260);
+  pendingRecipeSave = { timerId, frameId: targetFrameId, payload };
+}
 
 function syncListFrame(updated) {
   const idx = state.frames.findIndex((f) => f.id === updated.id);
@@ -600,11 +674,14 @@ function syncListFrame(updated) {
 
 async function rotateActiveFrame(deltaDeg) {
   if (!state.activeFrame) return;
+  flushPendingRecipeSave();
+  const targetFrameId = state.activeFrame.id;
   const nextRot = ((state.activeFrame.rotation_deg + deltaDeg) % 360 + 360) % 360;
   try {
-    const updated = await api.patchFrame(state.activeFrame.id, { rotation_deg: nextRot });
-    state.activeFrame = updated;
+    const updated = await api.patchFrame(targetFrameId, { rotation_deg: nextRot });
     syncListFrame(updated);
+    if (state.activeFrameId !== updated.id) return;
+    state.activeFrame = updated;
     el.rotationReadout.textContent = `${updated.rotation_deg}°`;
     if (!state.cropMode) {
       const recipe = readRecipeFromUI();
@@ -620,15 +697,19 @@ async function rotateActiveFrame(deltaDeg) {
 
 async function setActiveStatus(status, advance = false) {
   if (!state.activeFrame) return;
+  flushPendingRecipeSave();
+  const targetFrameId = state.activeFrame.id;
   try {
     const payload = { status };
     if (status === "approved") payload.clear_needs_review = true;
-    const updated = await api.patchFrame(state.activeFrame.id, payload);
-    state.activeFrame = updated;
+    const updated = await api.patchFrame(targetFrameId, payload);
     syncListFrame(updated);
-    renderInspectorPanel(updated);
-    if (advance) {
-      navigateInspector(1);
+    if (state.activeFrameId === updated.id) {
+      state.activeFrame = updated;
+      renderInspectorPanel(updated);
+      if (advance) {
+        navigateInspector(1);
+      }
     }
   } catch (err) {
     showToast(`Update failed: ${err.message}`);
@@ -923,12 +1004,42 @@ function pollJobsSoon() {
   state.jobTimer = setTimeout(pollJobs, 200);
 }
 
+const openModalStack = [];
+
 function openModal(id) {
-  document.getElementById(id).classList.remove("hidden");
+  const node = document.getElementById(id);
+  if (!node) return;
+  node.classList.remove("hidden");
+  const idx = openModalStack.indexOf(id);
+  if (idx >= 0) openModalStack.splice(idx, 1);
+  openModalStack.push(id);
 }
 
 function closeModal(id) {
-  document.getElementById(id).classList.add("hidden");
+  const node = document.getElementById(id);
+  if (node) node.classList.add("hidden");
+  const idx = openModalStack.indexOf(id);
+  if (idx >= 0) openModalStack.splice(idx, 1);
+}
+
+function getTopmostOpenModalId() {
+  for (let i = openModalStack.length - 1; i >= 0; i--) {
+    const id = openModalStack[i];
+    const node = document.getElementById(id);
+    if (node && !node.classList.contains("hidden")) {
+      return id;
+    }
+    openModalStack.splice(i, 1);
+  }
+  const visible = document.querySelectorAll(".modal-backdrop:not(.hidden)");
+  if (visible.length > 0) {
+    return visible[visible.length - 1].id || null;
+  }
+  return null;
+}
+
+function isAnyModalOpen() {
+  return getTopmostOpenModalId() !== null;
 }
 
 function syncAiModalModeVisibility() {
@@ -986,7 +1097,7 @@ function updateAiTopbarButton(jobs = []) {
   el.btnAnalyzeAi.textContent = unanalyzed > 0 ? `Analyze AI (${unanalyzed})` : "Analyze AI";
   el.btnAnalyzeAi.title = unanalyzed > 0
     ? `Run AI upright orientation & quartz date OCR on ${unanalyzed} unanalyzed frame(s)`
-    : "All frames analyzed — click to re-analyze";
+    : "All frames analyzed (click to re-analyze)";
 }
 
 function syncProfileInstallStatus(pillEl, profileId, inst, buttonEl = null) {
@@ -1001,7 +1112,7 @@ function syncProfileInstallStatus(pillEl, profileId, inst, buttonEl = null) {
     pillEl.className = "status-pill pending";
     pillEl.textContent = onDisk.length > 0
       ? `Binary Ready (On disk: ${onDisk.join(", ")})`
-      : "Binary Ready — Model Not Downloaded";
+      : "Binary Ready (Model Not Downloaded)";
     if (buttonEl) buttonEl.textContent = "Download Selected Model";
   } else {
     pillEl.className = "status-pill pending";
@@ -1016,7 +1127,7 @@ function openSetupWizard({ warningText = "" } = {}) {
   const inst = st.installed || {};
   const cfg = st.settings || {};
 
-  const gpuStr = hw.gpu_name ? ` — ${hw.gpu_name}` : "";
+  const gpuStr = hw.gpu_name ? ` (${hw.gpu_name})` : "";
   el.wizHardwareSummary.textContent = hw.os_name
     ? `${hw.os_name}/${hw.arch} • Recommended: ${hw.recommended_backend}${gpuStr}`
     : "Detecting hardware...";
@@ -1050,7 +1161,7 @@ async function refreshAiStatus() {
     const inst = st.installed || {};
     const cfg = st.settings || {};
 
-    const gpuStr = hw.gpu_name ? ` — ${hw.gpu_name}` : "";
+    const gpuStr = hw.gpu_name ? ` (${hw.gpu_name})` : "";
     el.aiHardwareSummary.textContent =
       `${hw.os_name}/${hw.arch} • Recommended: ${hw.recommended_backend}${gpuStr}`;
 
@@ -1176,18 +1287,22 @@ async function refreshExportPreview() {
   el.exportError.classList.add("hidden");
   const payload = readExportPayload();
   if (!payload.destination_path) {
-    el.exportPreviewCount.textContent = "—";
+    el.exportPreviewCount.textContent = "-";
     el.exportPreviewList.textContent = "Enter an output root folder to preview output paths.";
     return;
   }
   try {
     const res = await api.previewExport({ ...payload, limit: 5 });
-    el.exportPreviewCount.textContent = `${res.total_frames} frame(s)`;
+    const offlineSuffix = res.skipped_offline_count > 0 ? ` (${res.skipped_offline_count} offline skipped)` : "";
+    el.exportPreviewCount.textContent = `${res.total_frames} frame(s)${offlineSuffix}`;
     if (!res.samples || res.samples.length === 0) {
-      el.exportPreviewList.textContent = "No frames match the selected scope.";
+      el.exportPreviewList.textContent = res.warning || "No frames match the selected scope.";
       return;
     }
     const lines = [];
+    if (res.warning) {
+      lines.push(`Warning: ${res.warning}`);
+    }
     for (const s of res.samples) {
       if (s.master_rel_path) lines.push(s.master_rel_path);
       if (s.viewing_rel_path) lines.push(s.viewing_rel_path);
@@ -1408,12 +1523,12 @@ function bindEvents() {
       }
     }
 
-    async function navigate(targetPath = "") {
+    async function navigate(targetPath = "", { rethrow = false } = {}) {
       const mySeq = ++seq;
       dirListEl.innerHTML = '<div class="empty-hint">Loading folders...</div>';
       try {
         const data = await api.listDirectory(targetPath);
-        if (mySeq !== seq) return;
+        if (mySeq !== seq) return false;
         currentPath = data.path;
         parentPath = data.parent || null;
         if (pathInput) pathInput.value = currentPath;
@@ -1455,9 +1570,12 @@ function bindEvents() {
           }
         }
       } catch (err) {
-        if (mySeq !== seq) return;
+        if (rethrow) throw err;
+        if (mySeq !== seq) return false;
         dirListEl.innerHTML = `<div class="error-text">${escapeHtml(err.message)}</div>`;
+        return false;
       }
+      return true;
     }
 
     upBtn.addEventListener("click", () => {
@@ -1471,14 +1589,14 @@ function bindEvents() {
         const raw = (preferredPath || "").trim();
         if (raw) {
           try {
-            await navigate(raw);
+            await navigate(raw, { rethrow: true });
             return;
           } catch {
             // Walk up to parent directory if the typed destination does not exist yet
             const crumbs = buildBreadcrumbs(raw);
             for (let i = crumbs.length - 2; i >= 0; i--) {
               try {
-                await navigate(crumbs[i].path);
+                await navigate(crumbs[i].path, { rethrow: true });
                 return;
               } catch {
                 // continue walking up
@@ -1635,7 +1753,7 @@ function bindEvents() {
       openConfirmDialog({
         title: "Geometry Already Analyzed",
         body:
-          `Analyze Geometry automatically detects film borders, tilt deskew, multi-frame strip splits, B&W, and uninverted negatives — and it already ran during import for all ${activeSources} active source file(s).\n\n` +
+          `Analyze Geometry automatically detects film borders, tilt deskew, multi-frame strip splits, B&W, and uninverted negatives, and it already ran during import for all ${activeSources} active source file(s).\n\n` +
           "Do you want to re-run geometry detection across all active files? (Existing manual crop edits will be replaced.)",
         confirmLabel: "Re-run All Geometry",
         onConfirm: async () => {
@@ -1737,7 +1855,7 @@ function bindEvents() {
   el.btnWizClose.addEventListener("click", dismissWizard);
   el.btnWizSkip.addEventListener("click", () => {
     dismissWizard();
-    showToast("Skipped AI setup — click 'Analyze AI' or 'Settings / AI' anytime to set up.");
+    showToast("Skipped AI setup. Click 'Analyze AI' or 'Settings / AI' anytime to set up.");
   });
   el.btnWizExternal.addEventListener("click", async () => {
     await dismissWizard();
@@ -1783,7 +1901,7 @@ function bindEvents() {
       }
       const res = await api.triggerAiDownload(backend, modelProfile, false);
       trackStartedJob(res?.job);
-      showToast("Downloading AI runtime & model — watch progress below");
+      showToast("Downloading AI runtime & model (watch progress below)");
       pollJobsSoon();
     } catch (err) {
       el.wizError.textContent = err.message;
@@ -1903,7 +2021,8 @@ function bindEvents() {
       }
       const res = await api.startExport(payload);
       trackStartedJob(res?.job);
-      showToast(`Export run #${res.run.id} started`);
+      const warnSuffix = res?.warning ? ` (${res.warning})` : "";
+      showToast(`Export run #${res.run.id} started${warnSuffix}`);
       await refreshExportRuns();
       pollJobsSoon();
     } catch (err) {
@@ -1999,10 +2118,13 @@ function bindEvents() {
   el.btnReject.addEventListener("click", () => setActiveStatus("rejected", false));
   el.btnClearReview.addEventListener("click", async () => {
     if (!state.activeFrame) return;
-    const updated = await api.patchFrame(state.activeFrame.id, { clear_needs_review: true });
-    state.activeFrame = updated;
+    const targetId = state.activeFrame.id;
+    const updated = await api.patchFrame(targetId, { clear_needs_review: true });
     syncListFrame(updated);
-    renderInspectorPanel(updated);
+    if (state.activeFrameId === updated.id) {
+      state.activeFrame = updated;
+      renderInspectorPanel(updated);
+    }
     showToast("Review flag cleared");
   });
 
@@ -2026,15 +2148,19 @@ function bindEvents() {
 
   el.btnResetRecipe.addEventListener("click", async () => {
     if (!state.activeFrame) return;
+    flushPendingRecipeSave();
+    const targetId = state.activeFrame.id;
     const reset = {
       ...DEFAULT_RECIPE,
       invert_negative: Boolean(state.activeFrame.is_uninverted_neg),
     };
-    const updated = await api.patchFrame(state.activeFrame.id, { recipe: reset });
-    state.activeFrame = updated;
+    const updated = await api.patchFrame(targetId, { recipe: reset });
     syncListFrame(updated);
-    renderInspectorPanel(updated);
-    previewRecipeDebounced();
+    if (state.activeFrameId === updated.id) {
+      state.activeFrame = updated;
+      renderInspectorPanel(updated);
+      previewRecipeDebounced();
+    }
     showToast("Reset to auto defaults");
   });
 
@@ -2047,6 +2173,8 @@ function bindEvents() {
 
   el.btnPasteRecipe.addEventListener("click", async () => {
     if (!state.copiedRecipe || !state.activeFrame) return;
+    flushPendingRecipeSave();
+    const targetId = state.activeFrame.id;
     if (state.selectedIds.size > 1) {
       await api.batchFrames({
         frame_ids: [...state.selectedIds],
@@ -2054,12 +2182,15 @@ function bindEvents() {
         recipe: state.copiedRecipe,
       });
       showToast(`Pasted recipe to ${state.selectedIds.size} selected frames`);
-      openInspector(state.activeFrame.id);
+      if (state.activeFrameId === targetId) openInspector(targetId);
     } else {
-      const updated = await api.patchFrame(state.activeFrame.id, { recipe: state.copiedRecipe });
-      state.activeFrame = updated;
-      renderInspectorPanel(updated);
-      previewRecipeDebounced();
+      const updated = await api.patchFrame(targetId, { recipe: state.copiedRecipe });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+        renderInspectorPanel(updated);
+        previewRecipeDebounced();
+      }
       showToast("Recipe pasted");
     }
   });
@@ -2072,18 +2203,25 @@ function bindEvents() {
   });
   el.deskewSlider.addEventListener("change", async () => {
     if (!state.activeFrame) return;
+    const targetId = state.activeFrame.id;
     const deg = parseFloat(el.deskewSlider.value);
-    const updated = await api.patchFrame(state.activeFrame.id, { deskew_deg: deg });
-    state.activeFrame = updated;
+    const updated = await api.patchFrame(targetId, { deskew_deg: deg });
     syncListFrame(updated);
+    if (state.activeFrameId === updated.id) {
+      state.activeFrame = updated;
+    }
   });
   el.btnResetDeskew.addEventListener("click", async () => {
     if (!state.activeFrame) return;
+    const targetId = state.activeFrame.id;
     el.deskewSlider.value = "0";
     el.deskewVal.textContent = "0.0°";
     canvasCtrl.setDeskewDeg(0);
-    const updated = await api.patchFrame(state.activeFrame.id, { deskew_deg: 0 });
-    state.activeFrame = updated;
+    const updated = await api.patchFrame(targetId, { deskew_deg: 0 });
+    syncListFrame(updated);
+    if (state.activeFrameId === updated.id) {
+      state.activeFrame = updated;
+    }
   });
   el.selCropAspect.addEventListener("change", async () => {
     const mode = el.selCropAspect.value || "keep";
@@ -2094,12 +2232,15 @@ function bindEvents() {
       // Ignore non-fatal setting save failure
     }
     if (mode !== "keep" && mode !== "free" && state.activeFrame) {
+      const targetId = state.activeFrame.id;
       const box = canvasCtrl.fitActiveBoxToAspect(mode);
       if (box) {
         try {
-          const updated = await api.patchFrame(state.activeFrame.id, box);
-          state.activeFrame = updated;
+          const updated = await api.patchFrame(targetId, box);
           syncListFrame(updated);
+          if (state.activeFrameId === updated.id) {
+            state.activeFrame = updated;
+          }
         } catch (err) {
           showToast(`Crop update failed: ${err.message}`);
         }
@@ -2108,13 +2249,17 @@ function bindEvents() {
   });
   el.btnResetCrop.addEventListener("click", async () => {
     if (!state.activeFrame) return;
-    const updated = await api.patchFrame(state.activeFrame.id, {
+    const targetId = state.activeFrame.id;
+    const updated = await api.patchFrame(targetId, {
       crop_x: 0, crop_y: 0, crop_w: 1, crop_h: 1, deskew_deg: 0,
     });
-    state.activeFrame = updated;
-    canvasCtrl.setCropBoxes(updated.siblings || [], updated.id, 0);
-    el.deskewSlider.value = "0";
-    el.deskewVal.textContent = "0.0°";
+    syncListFrame(updated);
+    if (state.activeFrameId === updated.id) {
+      state.activeFrame = updated;
+      canvasCtrl.setCropBoxes(updated.siblings || [], updated.id, 0);
+      el.deskewSlider.value = "0";
+      el.deskewVal.textContent = "0.0°";
+    }
   });
 
   el.btnAddFrameBox.addEventListener("click", async () => {
@@ -2223,8 +2368,10 @@ function bindEvents() {
     const inTextInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
     if (e.key === "Escape") {
-      for (const m of document.querySelectorAll(".modal-backdrop:not(.hidden)")) {
-        m.classList.add("hidden");
+      const topModalId = getTopmostOpenModalId();
+      if (topModalId) {
+        e.preventDefault();
+        closeModal(topModalId);
         return;
       }
       if (state.view === "inspector") {
@@ -2237,11 +2384,15 @@ function bindEvents() {
       return;
     }
 
-    if (inTextInput) return;
+    if (inTextInput || isAnyModalOpen()) return;
 
     if (e.key === "?") {
       e.preventDefault();
-      el.shortcutsModal.classList.toggle("hidden");
+      if (el.shortcutsModal.classList.contains("hidden")) {
+        openModal("shortcutsModal");
+      } else {
+        closeModal("shortcutsModal");
+      }
       return;
     }
 
@@ -2298,10 +2449,13 @@ async function init() {
   canvasCtrl = new ReviewCanvasController(el.reviewCanvas, {
     onCropCommit: async (box) => {
       if (!state.activeFrame) return;
+      const targetId = state.activeFrame.id;
       try {
-        const updated = await api.patchFrame(state.activeFrame.id, box);
-        state.activeFrame = updated;
+        const updated = await api.patchFrame(targetId, box);
         syncListFrame(updated);
+        if (state.activeFrameId === updated.id) {
+          state.activeFrame = updated;
+        }
       } catch (err) {
         showToast(`Crop save failed: ${err.message}`);
       }

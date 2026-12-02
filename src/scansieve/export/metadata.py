@@ -241,57 +241,80 @@ def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
 
 
 def apply_exiftool_metadata(target_path: Path, meta: FrameExportMetadata, exiftool_bin: str) -> None:
-    """Run exiftool on a staged output file for Lightroom/Immich/DigiKam compatibility."""
-    args: list[str] = [
-        exiftool_bin,
+    """Run exiftool on a staged output file via a UTF-8 argfile for Unicode safety."""
+    import tempfile
+
+    arg_lines: list[str] = [
         "-overwrite_original",
         "-q",
         "-q",
         "-charset",
         "utf8",
+        "-charset",
+        "filename=utf8",
     ]
 
     photo_raw = meta.date_iso.strip() if meta.date_iso and meta.date_iso.strip() else None
     if photo_raw:
         photo_dt = format_exif_datetime(photo_raw, default_time="12:00:00")
         if photo_dt:
-            args.append(f"-EXIF:DateTimeOriginal={photo_dt}")
+            arg_lines.append(f"-EXIF:DateTimeOriginal={photo_dt}")
         else:
             pm = _PARTIAL_ISO_DATE_RE.match(photo_raw)
             if pm:
                 y_part, m_part = pm.groups()
                 partial_exif = f"{y_part}:{m_part}" if m_part else y_part
-                args.append(f"-EXIF:DateTimeOriginal={partial_exif}")
+                arg_lines.append(f"-EXIF:DateTimeOriginal={partial_exif}")
             else:
-                args.append(f"-EXIF:DateTimeOriginal={photo_raw}")
-        args.append(f"-XMP-photoshop:DateCreated={photo_raw}")
+                arg_lines.append(f"-EXIF:DateTimeOriginal={photo_raw}")
+        arg_lines.append(f"-XMP-photoshop:DateCreated={photo_raw}")
 
     if meta.scan_datetime and meta.scan_datetime.strip():
         scan_clean = meta.scan_datetime.strip()
         scan_exif = format_exif_datetime(scan_clean, default_time="12:00:00")
         if scan_exif:
-            args.append(f"-EXIF:CreateDate={scan_exif}")
-        args.append(f"-XMP-xmp:CreateDate={scan_clean}")
+            arg_lines.append(f"-EXIF:CreateDate={scan_exif}")
+        arg_lines.append(f"-XMP-xmp:CreateDate={scan_clean}")
 
     if meta.scanner_make:
-        args.append(f"-Make={meta.scanner_make.strip()}")
+        arg_lines.append(f"-Make={meta.scanner_make.strip()}")
     if meta.scanner_model:
-        args.append(f"-Model={meta.scanner_model.strip()}")
-    args.append(f"-Software={build_software_string(meta.scanner_software)}")
+        arg_lines.append(f"-Model={meta.scanner_model.strip()}")
+    arg_lines.append(f"-Software={build_software_string(meta.scanner_software)}")
 
     prov = build_provenance_comment(meta)
     if prov:
-        args.append(f"-EXIF:UserComment={prov}")
-        args.append(f"-XMP-dc:Source={prov}")
+        arg_lines.append(f"-EXIF:UserComment={prov}")
+        arg_lines.append(f"-XMP-dc:Source={prov}")
 
-    args.append(str(target_path))
-    proc = subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
-        raise RuntimeError(f"exiftool failed on {target_path.name}: {err}")
+    arg_lines.append("--")
+    arg_lines.append(str(target_path))
+
+    argfile_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            prefix="scansieve_exiftool_",
+            suffix=".args",
+            delete=False,
+        ) as fh:
+            fh.write("\n".join(arg_lines) + "\n")
+            argfile_path = Path(fh.name)
+
+        proc = subprocess.run(
+            [exiftool_bin, "-@", str(argfile_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+            raise RuntimeError(f"exiftool failed on {target_path.name}: {err}")
+    finally:
+        if argfile_path is not None:
+            argfile_path.unlink(missing_ok=True)

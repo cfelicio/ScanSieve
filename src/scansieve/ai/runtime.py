@@ -16,9 +16,11 @@ import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +45,21 @@ from scansieve.db.repository import CatalogRepository
 AI_SETTINGS_KEY = "ai_runtime"
 _CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming chunks
 _USER_AGENT = "ScanSieve/0.1.0"
+
+
+def validate_http_url(url: str, *, allow_empty: bool = False) -> str:
+    """Validate that an AI endpoint URL uses strictly http:// or https:// with a hostname."""
+    clean = str(url).strip()
+    if not clean:
+        if allow_empty:
+            return ""
+        raise ValueError("Endpoint URL must not be empty")
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError(
+            f"Invalid endpoint URL {clean!r}: only http:// and https:// URLs with a hostname are allowed"
+        )
+    return clean
 
 
 class AiRuntimeSettings(BaseModel):
@@ -71,6 +88,11 @@ class AiRuntimeSettings(BaseModel):
                 f"Invalid model_profile {value!r}; expected one of {VALID_MODEL_PROFILES}"
             )
         return clean
+
+    @field_validator("external_base_url")
+    @classmethod
+    def _validate_external_base_url(cls, value: str) -> str:
+        return validate_http_url(value, allow_empty=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,10 +271,13 @@ def get_runtime_status(
 
     installed = get_installed_runtime_info(paths, profile_id=settings.model_profile)
     effective_mode = "disabled" if no_ai_flag else settings.mode
+    settings_public = settings.model_dump()
+    has_external_api_key = bool(settings_public.pop("external_api_key", ""))
+    settings_public["has_external_api_key"] = has_external_api_key
     return {
         "hardware": hw.to_dict(),
         "installed": installed.to_dict(),
-        "settings": settings.model_dump(),
+        "settings": settings_public,
         "no_ai": no_ai_flag or settings.mode == "disabled",
         "effective_mode": effective_mode,
         "server": {
@@ -442,20 +467,38 @@ def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: 
                     with zf.open(info, "r") as src, target.open("wb") as dst:
                         shutil.copyfileobj(src, dst)
         elif lower_name.endswith((".tar.gz", ".tgz")):
+            stage_root = stage_dir.resolve()
+            deferred_links: list[tuple[Path, Path]] = []
             with tarfile.open(archive_path, "r:gz") as tf:
                 for member in tf.getmembers():
                     if not _is_safe_archive_member(member.name):
                         continue
                     if member.isdir():
                         continue
-                    if not (member.isfile() or member.issym()):
+                    if not (member.isfile() or member.issym() or member.islnk()):
                         continue
                     target = (stage_dir / member.name).resolve()
-                    if not target.is_relative_to(stage_dir.resolve()):
+                    if not target.is_relative_to(stage_root):
                         raise RuntimeError(f"Unsafe tar member path: {member.name}")
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    if member.issym():
-                        # Copy symlink target only if inside stage_dir, otherwise skip
+                    if member.issym() or member.islnk():
+                        link_name = (member.linkname or "").strip()
+                        if (
+                            not link_name
+                            or link_name.startswith(("/", "\\"))
+                            or ":" in link_name
+                            or Path(link_name).is_absolute()
+                        ):
+                            raise RuntimeError(
+                                f"Unsafe tar link target: {member.name} -> {member.linkname}"
+                            )
+                        base_dir = target.parent if member.issym() else stage_root
+                        resolved_link_target = (base_dir / link_name).resolve()
+                        if not resolved_link_target.is_relative_to(stage_root):
+                            raise RuntimeError(
+                                f"Unsafe tar link target: {member.name} -> {member.linkname}"
+                            )
+                        deferred_links.append((target, resolved_link_target))
                         continue
                     src_f = tf.extractfile(member)
                     if src_f is None:
@@ -481,6 +524,23 @@ def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: 
             ):
                 os.chmod(dest_file, 0o755)
             extracted.append(dest_file)
+
+        if lower_name.endswith((".tar.gz", ".tgz")):
+            for stage_link, resolved_target in deferred_links:
+                dest_link = bin_dir / stage_link.name
+                dest_target = bin_dir / resolved_target.name
+                if dest_link == dest_target or not dest_target.exists():
+                    continue
+                tmp_link = bin_dir / f".{stage_link.name}.{os.getpid()}.link.tmp"
+                tmp_link.unlink(missing_ok=True)
+                try:
+                    os.symlink(dest_target.name, tmp_link)
+                    os.replace(tmp_link, dest_link)
+                except (OSError, NotImplementedError):
+                    tmp_link.unlink(missing_ok=True)
+                    shutil.copy2(dest_target, tmp_link)
+                    tmp_link.replace(dest_link)
+                extracted.append(dest_link)
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
 
@@ -695,6 +755,7 @@ class LlamaServerManager:
         self._log_fh: Any = None
         self._port: int | None = None
         self._last_used: float = 0.0
+        self._in_flight: int = 0
         self._watchdog_stop = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
         self._atexit_registered = False
@@ -723,6 +784,19 @@ class LlamaServerManager:
         """Reset idle watchdog timestamp when a request starts or completes."""
         with self._lock:
             self._last_used = time.monotonic()
+
+    @contextmanager
+    def track_request(self) -> Any:
+        """Keep the idle watchdog from killing llama-server while a request is in flight."""
+        with self._lock:
+            self._in_flight += 1
+            self._last_used = time.monotonic()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._in_flight = max(0, self._in_flight - 1)
+                self._last_used = time.monotonic()
 
     def build_endpoint_config(self, *, timeout_s: float = 120.0) -> VisionEndpointConfig:
         """Ensure server is running and return OpenAI-compatible VisionEndpointConfig."""
@@ -874,8 +948,11 @@ class LlamaServerManager:
                     with self._lock:
                         if self._proc is None or self._proc.poll() is not None:
                             return
-                        idle_for = time.monotonic() - self._last_used
-                        should_stop = idle_for >= self.idle_timeout_s
+                        if self._in_flight > 0:
+                            should_stop = False
+                        else:
+                            idle_for = time.monotonic() - self._last_used
+                            should_stop = idle_for >= self.idle_timeout_s
                     if should_stop:
                         self.stop()
                         return
@@ -917,6 +994,9 @@ class LlamaServerManager:
             self._port = None
             log_fh = self._log_fh
             self._log_fh = None
+            if self._atexit_registered:
+                atexit.unregister(self.stop)
+                self._atexit_registered = False
 
         if proc is not None:
             try:

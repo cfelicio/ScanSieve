@@ -6,11 +6,13 @@ import base64
 import datetime as dt
 import io
 import json
+import logging
 import re
 import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -25,6 +27,7 @@ from scansieve.ai.runtime import (
     VisionEndpointConfig,
     get_installed_runtime_info,
     load_ai_settings,
+    validate_http_url,
 )
 from scansieve.config import AppPaths, get_app_paths
 from scansieve.db.repository import CatalogRepository
@@ -32,6 +35,8 @@ from scansieve.imaging.color import load_proxy_image, to_srgb_uint8
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.loader import load_full_image
 from scansieve.imaging.pipeline import FrameRecipe, apply_geometry_f32, apply_recipe
+
+logger = logging.getLogger(__name__)
 
 VLM_MAX_EDGE = 1536
 CORNER_ZOOM_THRESHOLD = 0.85
@@ -58,6 +63,26 @@ _DIRECTION_TO_ROTATION_CW: dict[str, int] = {
 }
 
 
+def _normalize_confidence(val: Any) -> Any:
+    """Normalize VLM confidence values, converting 0-100 percentages to [0.0, 1.0]."""
+    if val is None:
+        return 0.0
+    if isinstance(val, str):
+        s = val.strip().rstrip("%").strip()
+        if not s:
+            return 0.0
+        try:
+            val = float(s)
+        except ValueError:
+            return val
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        f = float(val)
+        if 1.0 < f <= 100.0:
+            f = f / 100.0
+        return max(0.0, min(1.0, f))
+    return val
+
+
 class VlmFrameResponse(BaseModel):
     """Structured JSON output returned by the Vision-Language Model for one frame."""
 
@@ -76,13 +101,25 @@ class VlmFrameResponse(BaseModel):
     is_blank_or_corrupt: bool = False
     notes: str | None = None
 
-    @field_validator("orientation_cue", "raw_date_text", "notes", mode="before")
+    @field_validator("orientation_cue", "raw_date_text", "notes", "stamp_corner", mode="before")
     @classmethod
     def _clean_optional_str(cls, val: Any) -> str | None:
         if val is None:
             return None
         text = str(val).strip()
         return text if text else None
+
+    @field_validator("rotation_deg", mode="before")
+    @classmethod
+    def _clean_rotation_deg(cls, val: Any) -> Any:
+        if isinstance(val, str) and val.strip().lstrip("-").isdigit():
+            return int(val.strip()) % 360
+        return val
+
+    @field_validator("rotation_confidence", "date_confidence", mode="before")
+    @classmethod
+    def _clean_confidence(cls, val: Any) -> Any:
+        return _normalize_confidence(val)
 
     @model_validator(mode="after")
     def _sync_rotation_from_direction(self) -> VlmFrameResponse:
@@ -116,6 +153,11 @@ class CornerDateResponse(BaseModel):
         text = str(val).strip()
         return text if text else None
 
+    @field_validator("date_confidence", mode="before")
+    @classmethod
+    def _clean_confidence(cls, val: Any) -> Any:
+        return _normalize_confidence(val)
+
 
 class OrientationGridResponse(BaseModel):
     """Structured JSON output from the 2x2 candidate rotation verification grid."""
@@ -131,6 +173,22 @@ class OrientationGridResponse(BaseModel):
             return None
         text = str(val).strip()
         return text if text else None
+
+    @field_validator("upright_panel", mode="before")
+    @classmethod
+    def _clean_panel(cls, val: Any) -> Any:
+        if isinstance(val, str):
+            s = val.strip()
+            if s.upper() in ("A", "B", "C", "D"):
+                return s.upper()
+            if s.lower() == "unclear":
+                return "unclear"
+        return val
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _clean_confidence(cls, val: Any) -> Any:
+        return _normalize_confidence(val)
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,7 +325,7 @@ _ORIENTATION_GRID_PROMPT = (
 _SYSTEM_PROMPT = (
     "You are an archival film scan inspector. Analyze the provided digitized film photo and return ONLY valid JSON "
     "matching the requested schema.\n\n"
-    "STEP 1 — ORIENTATION OBSERVATION:\n"
+    "STEP 1 - ORIENTATION OBSERVATION:\n"
     "- In orientation_cue, briefly state what upright cues you see in the RAW image as shown (sky, ground/water, "
     "standing people's heads/feet, trees, buildings, readable text) and which edge of the RAW image is UP.\n"
     "- Set scene_top_direction to the edge of the RAW image that the top of the real-world scene points toward:\n"
@@ -276,7 +334,7 @@ _SYSTEM_PROMPT = (
     "  * \"down\"  -> Upside-down with heads/sky pointing toward the BOTTOM edge (6 o'clock). rotation_deg = 180.\n"
     "  * \"right\" -> Sideways with heads/sky pointing toward the RIGHT edge (3 o'clock). rotation_deg = 270.\n"
     "  * \"unclear\" -> Abstract/top-down shot with no clear gravity direction (set low rotation_confidence < 0.6).\n\n"
-    "STEP 2 — QUARTZ CAMERA DATE STAMP OCR:\n"
+    "STEP 2 - QUARTZ CAMERA DATE STAMP OCR:\n"
     "- Carefully inspect ALL FOUR corners of the photo for an imprinted camera date stamp "
     "(typically orange/red/yellow 7-segment LED digits, or small white/amber dot-matrix characters like \"'98 07 14\", \"99 12 31\", \"07 14 '98\").\n"
     "- Note: on sideways/upside-down scans, the date stamp will also be rotated until made upright. Always report "
@@ -460,6 +518,10 @@ def _strip_json_fences(raw_text: str) -> str:
     return text
 
 
+MAX_VLM_RESPONSE_BYTES = 4 * 1024 * 1024
+_MAX_VLM_ERROR_BYTES = 64 * 1024
+
+
 def _post_chat_completion(
     endpoint: VisionEndpointConfig,
     *,
@@ -468,9 +530,10 @@ def _post_chat_completion(
     image_b64: str,
     schema_name: str,
     json_schema: dict[str, Any],
+    supervisor: LlamaServerManager | None = None,
 ) -> dict[str, Any]:
     """Call OpenAI-compatible /v1/chat/completions with strict JSON schema + json_object fallback."""
-    url = f"{endpoint.base_url.rstrip('/')}/chat/completions"
+    url = validate_http_url(f"{endpoint.base_url.rstrip('/')}/chat/completions")
     headers = {"Content-Type": "application/json"}
     if endpoint.api_key:
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
@@ -513,8 +576,15 @@ def _post_chat_completion(
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=endpoint.timeout_s) as resp:
-                resp_data = json.loads(resp.read().decode("utf-8"))
+            guard = supervisor.track_request() if supervisor is not None else nullcontext()
+            with guard:
+                with urllib.request.urlopen(req, timeout=endpoint.timeout_s) as resp:
+                    raw_bytes = resp.read(MAX_VLM_RESPONSE_BYTES + 1)
+            if len(raw_bytes) > MAX_VLM_RESPONSE_BYTES:
+                raise RuntimeError(
+                    f"VLM response exceeded maximum allowed size ({MAX_VLM_RESPONSE_BYTES} bytes)"
+                )
+            resp_data = json.loads(raw_bytes.decode("utf-8"))
             content = resp_data["choices"][0]["message"]["content"]
             if isinstance(content, list):
                 content = "".join(
@@ -525,7 +595,7 @@ def _post_chat_completion(
                 raise ValueError("VLM response JSON was not an object")
             return parsed
         except urllib.error.HTTPError as http_err:
-            err_body = http_err.read().decode("utf-8", errors="replace")
+            err_body = http_err.read(_MAX_VLM_ERROR_BYTES).decode("utf-8", errors="replace")
             if http_err.code == 400 and idx == 0:
                 last_err = RuntimeError(f"HTTP 400: {err_body}")
                 continue
@@ -553,13 +623,15 @@ class _DateToken:
     digits: int
 
 
-def expand_two_digit_year(year_val: int) -> int:
-    """Expand 2-digit film-era year to 4-digit year (>=70 -> 19xx, <70 -> 20xx)."""
-    if year_val >= 1900:
+def expand_two_digit_year(year_val: int) -> int | None:
+    """Expand 2-digit film-era year to 4-digit year (00..69 -> 20xx, 70..99 -> 19xx)."""
+    if 1900 <= year_val <= 2099:
         return year_val
-    if year_val >= 70:
-        return 1900 + year_val
-    return 2000 + year_val
+    if 0 <= year_val <= 99:
+        if year_val >= 70:
+            return 1900 + year_val
+        return 2000 + year_val
+    return None
 
 
 def is_valid_calendar_date(year: int | None, month: int | None, day: int | None) -> bool:
@@ -605,20 +677,22 @@ def infer_date_candidates(raw_text: str | None) -> dict[str, dt.date]:
     # YY MM DD and YY DD MM (when t0 is plausibly the year)
     if not t2_forced_year:
         y0 = expand_two_digit_year(t0.value)
-        if is_valid_calendar_date(y0, t1.value, t2.value):
-            candidates["YY_MM_DD"] = dt.date(y0, t1.value, t2.value)
-        if is_valid_calendar_date(y0, t2.value, t1.value) and t1.value != t2.value:
-            # Keep YY_DD_MM only as a secondary ambiguity marker when both month/day <= 12
-            if t1.value <= 12 and t2.value <= 12:
-                candidates["YY_DD_MM"] = dt.date(y0, t2.value, t1.value)
+        if y0 is not None:
+            if is_valid_calendar_date(y0, t1.value, t2.value):
+                candidates["YY_MM_DD"] = dt.date(y0, t1.value, t2.value)
+            if is_valid_calendar_date(y0, t2.value, t1.value) and t1.value != t2.value:
+                # Keep YY_DD_MM only as a secondary ambiguity marker when both month/day <= 12
+                if t1.value <= 12 and t2.value <= 12:
+                    candidates["YY_DD_MM"] = dt.date(y0, t2.value, t1.value)
 
     # MM DD YY and DD MM YY (when t2 is plausibly the year and t0 isn't forced year)
     if not t0_forced_year:
         y2 = expand_two_digit_year(t2.value)
-        if is_valid_calendar_date(y2, t0.value, t1.value):
-            candidates["MM_DD_YY"] = dt.date(y2, t0.value, t1.value)
-        if is_valid_calendar_date(y2, t1.value, t0.value):
-            candidates["DD_MM_YY"] = dt.date(y2, t1.value, t0.value)
+        if y2 is not None:
+            if is_valid_calendar_date(y2, t0.value, t1.value):
+                candidates["MM_DD_YY"] = dt.date(y2, t0.value, t1.value)
+            if is_valid_calendar_date(y2, t1.value, t0.value):
+                candidates["DD_MM_YY"] = dt.date(y2, t1.value, t0.value)
 
     return candidates
 
@@ -644,7 +718,8 @@ def _resolve_single_frame_date(
         # Remove YY_DD_MM from unambiguous determination if model didn't flag it and YY_MM_DD is valid,
         # UNLESS both non-year tokens <= 12 and model flagged ambiguous.
         primary_keys = [k for k in candidates if k != "YY_DD_MM"]
-        if len(candidates) == 1:
+        unique_dates = set(candidates.values())
+        if len(candidates) == 1 or len(unique_dates) == 1:
             fmt, d = next(iter(candidates.items()))
             return d.isoformat(), False, fmt
 
@@ -694,6 +769,7 @@ def analyze_single_frame(
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     corner_zoom: bool = True,
     verify_orientation: bool = True,
+    supervisor: LlamaServerManager | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run Pass 1 (+ 2x2 upright orientation verification + optional corner zoom) VLM inference.
 
@@ -712,6 +788,7 @@ def analyze_single_frame(
         image_b64=b64_main,
         schema_name="frame_vlm_analysis",
         json_schema=_FRAME_JSON_SCHEMA,
+        supervisor=supervisor,
     )
     pass1 = VlmFrameResponse.model_validate(raw_pass1)
 
@@ -733,6 +810,7 @@ def analyze_single_frame(
             image_b64=b64_grid,
             schema_name="orientation_grid_verify",
             json_schema=_ORIENTATION_GRID_SCHEMA,
+            supervisor=supervisor,
         )
         grid_resp = OrientationGridResponse.model_validate(raw_grid)
         if grid_resp.upright_panel in _PANEL_TO_ROTATION_CW:
@@ -773,6 +851,7 @@ def analyze_single_frame(
             image_b64=b64_corner,
             schema_name="corner_date_ocr",
             json_schema=_CORNER_JSON_SCHEMA,
+            supervisor=supervisor,
         )
         pass2 = CornerDateResponse.model_validate(raw_pass2)
         has_stamp = pass2.has_date_stamp
@@ -889,10 +968,11 @@ def disambiguate_roll_dates(
             fid = int(row["id"])
             raw_text = row["date_raw_text"]
             cur_iso = row["date_iso"]
+            cur_source = str(row["date_source"] or "")
             cur_ambig = bool(row["date_ambiguous"])
             cur_conf = float(row["date_confidence"])
 
-            if cur_ambig and raw_text and dominant_fmt is not None:
+            if cur_source != "manual" and cur_ambig and raw_text and dominant_fmt is not None:
                 cands = infer_date_candidates(raw_text)
                 if dominant_fmt in cands:
                     resolved_dt = cands[dominant_fmt]
@@ -912,7 +992,7 @@ def disambiguate_roll_dates(
                     new_note = f"{existing_note}; {note_suffix}" if existing_note else note_suffix
                     pending_updates[fid] = {
                         "date_iso": resolved_dt.isoformat(),
-                        "date_source": "vlm",
+                        "date_source": "roll_propagated",
                         "date_ambiguous": False,
                         "needs_review": bool(new_reasons),
                         "review_reasons": new_reasons,
@@ -951,6 +1031,8 @@ def disambiguate_roll_dates(
 
             for row in folder_rows:
                 fid = int(row["id"])
+                if str(row["date_source"] or "") == "manual":
+                    continue
                 eff_dt = effective_dates.get(fid)
                 if eff_dt is None or fid not in jump_ids:
                     continue
@@ -1144,6 +1226,7 @@ def analyze_catalog_vlm(
         )
 
         infer_t0 = time.monotonic()
+        error_samples: list[str] = []
         for idx, row in enumerate(rows, start=1):
             fid = int(row["id"])
             rel_path = str(row["rel_path"])
@@ -1172,6 +1255,7 @@ def analyze_catalog_vlm(
                     confidence_threshold=eff_threshold,
                     corner_zoom=eff_corner_zoom,
                     verify_orientation=verify_orientation,
+                    supervisor=managed_mgr,
                 )
                 if managed_mgr is not None:
                     managed_mgr.touch()
@@ -1197,8 +1281,18 @@ def analyze_catalog_vlm(
                 if upd["needs_review"]:
                     needs_review_frames += 1
                 touched_folders.add((int(row["root_id"]), folder))
-            except Exception:
+            except Exception as exc:
                 errors += 1
+                err_entry = f"{rel_path}: {type(exc).__name__}: {exc}"
+                logger.warning("VLM analysis failed for %s", err_entry)
+                if len(error_samples) < 5:
+                    error_samples.append(err_entry)
+                try:
+                    app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
+                    with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:
+                        lf.write(f"{rel_path} | ERROR: {type(exc).__name__}: {exc}\n")
+                except OSError:
+                    pass
 
             avg_s = (time.monotonic() - infer_t0) / idx
             eta_s = avg_s * (total - idx)
@@ -1207,7 +1301,7 @@ def analyze_catalog_vlm(
                 job_id,
                 completed_items=idx,
                 failed_items=errors,
-                message=f"Analyzed {idx}/{total} ({avg_s:.1f}s/frame{eta_suffix}) — {rel_path}",
+                message=f"Analyzed {idx}/{total} ({avg_s:.1f}s/frame{eta_suffix}) - {rel_path}",
             )
 
         roll_resolved = disambiguate_roll_dates(
@@ -1217,14 +1311,18 @@ def analyze_catalog_vlm(
         )
 
         # Re-count needs_review & dated across touched frames after roll disambiguation
+        job_status = "failed" if (total > 0 and analyzed == 0 and errors > 0) else "completed"
+        err_suffix = f", {errors} error(s)" if errors > 0 else ""
+        if error_samples:
+            err_suffix += f": {error_samples[0]}"
         repo.finish_job(
             job_id,
-            status="completed",
+            status=job_status,
             completed_items=analyzed,
             failed_items=errors,
             message=(
                 f"VLM analyzed {analyzed}/{total} frames "
-                f"({rotated_frames} rotated, {dated_frames} dated, {roll_resolved} roll-resolved)"
+                f"({rotated_frames} rotated, {dated_frames} dated, {roll_resolved} roll-resolved{err_suffix})"
             ),
         )
         return VlmAnalysisSummary(

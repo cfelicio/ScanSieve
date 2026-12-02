@@ -247,6 +247,7 @@ class BackgroundJobRunner:
         run_id: int,
         *,
         workers: int | None = None,
+        skipped_offline_count: int = 0,
     ) -> int:
         """Queue execution of an export_runs record in the background."""
         job_id = self.repo.create_job(
@@ -258,7 +259,13 @@ class BackgroundJobRunner:
 
         def _run() -> None:
             try:
-                execute_export_run(run_id, paths=self.paths, workers=workers, job_id=job_id)
+                execute_export_run(
+                    run_id,
+                    paths=self.paths,
+                    workers=workers,
+                    job_id=job_id,
+                    skipped_offline_count=skipped_offline_count,
+                )
             except Exception as exc:
                 self.repo.update_export_run(run_id, status="failed")
                 self.repo.finish_job(
@@ -293,6 +300,7 @@ class BackgroundJobRunner:
             try:
                 execute_export_run(run_id, paths=self.paths, workers=workers, job_id=job_id)
             except Exception as exc:
+                self.repo.update_export_run(run_id, status="failed")
                 self.repo.finish_job(
                     job_id,
                     status="failed",
@@ -310,7 +318,7 @@ class BackgroundJobRunner:
         with self._lock:
             self._closed = True
             mgr = self._active_llama
+            self._active_llama = None
         if mgr is not None:
             mgr.stop()
-        with self._lock:
-            self._executor.shutdown(wait=True, cancel_futures=False)
+        self._executor.shutdown(wait=True, cancel_futures=False)

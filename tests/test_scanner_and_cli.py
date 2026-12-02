@@ -138,3 +138,75 @@ def test_cli_inspect_scan_and_status(tmp_path: Path) -> None:
     assert status_res.exit_code == 0
     assert "1 active" in status_res.stdout
     assert "1 total (1 pending" in status_res.stdout
+
+
+def test_python_m_scansieve_cli_executes_help() -> None:
+    """AUD-005: python -m scansieve.cli --help must output Typer usage and exit 0."""
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "scansieve.cli", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert "scansieve" in proc.stdout.lower()
+
+
+def test_scan_root_reports_discovery_oserror_and_marks_job_failed_on_crash(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AUD-011: OSError during discovery increments errors; worker crash marks job failed."""
+    from scansieve.config import get_app_paths
+    from scansieve.db.repository import CatalogRepository
+    from scansieve.db.scanner import scan_root
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    bad_file = scans_dir / "unreadable.tif"
+    bad_file.write_bytes(b"II*\x00")
+    data_dir = tmp_path / "data"
+    paths = get_app_paths(data_dir)
+
+    def _boom_sha(_path: Path) -> str:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr("scansieve.db.scanner.compute_sha256_head", _boom_sha)
+    summary = scan_root(scans_dir, paths=paths, workers=1)
+    assert summary.errors == 1
+    repo = CatalogRepository(paths.db_path)
+    jobs = repo.list_jobs(limit=5)
+    assert jobs[0]["status"] == "failed"
+    assert jobs[0]["failed_items"] == 1
+    assert "permission denied" in (jobs[0]["message"] or "")
+
+    # Simulate unexpected worker crash -> job must transition to failed, not stay running
+    monkeypatch.undo()
+    good_file = scans_dir / "ok.tif"
+    good_file.write_bytes(b"II*\x00")
+
+    def _crash_worker(_task):
+        raise RuntimeError("simulated worker crash")
+
+    monkeypatch.setattr("scansieve.db.scanner._ingest_single_file_worker", _crash_worker)
+    try:
+        scan_root(scans_dir, paths=paths, workers=1)
+    except RuntimeError:
+        pass
+    jobs_after = repo.list_jobs(limit=5)
+    assert jobs_after[0]["status"] == "failed"
+    assert "simulated worker crash" in (jobs_after[0]["message"] or "")
+
+
+def test_init_schema_closes_connection_cleanly(tmp_path: Path) -> None:
+    """AUD-018: init_schema must close its SQLite handle so DB can be removed immediately."""
+    from scansieve.db.schema import init_schema
+
+    db_path = tmp_path / "close_check.db"
+    init_schema(db_path)
+    db_path.unlink()
+    assert not db_path.exists()
+

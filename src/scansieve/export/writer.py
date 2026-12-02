@@ -320,10 +320,28 @@ def export_frame_files(
 
         # Commit both outputs atomically only after both succeed so a viewing-copy
         # error never leaves an orphaned TIFF master on disk without its JPEG.
-        if master_tmp is not None and master_dest is not None:
-            master_tmp.replace(master_dest)
-        if viewing_tmp is not None and viewing_dest is not None:
-            viewing_tmp.replace(viewing_dest)
+        final_master_dest = master_dest
+        final_viewing_dest = viewing_dest
+        if not profile.overwrite:
+            suffix_idx = 2
+            while (
+                (final_master_dest is not None and final_master_dest.exists())
+                or (final_viewing_dest is not None and final_viewing_dest.exists())
+            ):
+                if master_dest is not None:
+                    final_master_dest = master_dest.with_name(
+                        f"{master_dest.stem}_{suffix_idx}{master_dest.suffix}"
+                    )
+                if viewing_dest is not None:
+                    final_viewing_dest = viewing_dest.with_name(
+                        f"{viewing_dest.stem}_{suffix_idx}{viewing_dest.suffix}"
+                    )
+                suffix_idx += 1
+
+        if master_tmp is not None and final_master_dest is not None:
+            master_tmp.replace(final_master_dest)
+        if viewing_tmp is not None and final_viewing_dest is not None:
+            viewing_tmp.replace(final_viewing_dest)
     finally:
         if master_tmp is not None and master_tmp.exists():
             master_tmp.unlink(missing_ok=True)
@@ -331,8 +349,8 @@ def export_frame_files(
             viewing_tmp.unlink(missing_ok=True)
 
     return ExportWriteResult(
-        master_path=master_dest if profile.export_masters else None,
-        viewing_path=viewing_dest if profile.export_viewing else None,
+        master_path=final_master_dest if profile.export_masters else None,
+        viewing_path=final_viewing_dest if profile.export_viewing else None,
         master_bytes=master_bytes,
         viewing_bytes=viewing_bytes,
     )

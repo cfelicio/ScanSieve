@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -40,6 +42,7 @@ CREATE TABLE IF NOT EXISTS source_files (
     dpi_x REAL,
     dpi_y REAL,
     is_multiframe INTEGER NOT NULL DEFAULT 0,
+    geometry_analyzed_at TEXT,
     preview_rel_path TEXT,
     proxy_rel_path TEXT,
     error_message TEXT,
@@ -137,39 +140,102 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     return conn
 
 
 def init_schema(db_path: Path) -> None:
     """Create all catalog tables and indexes idempotently."""
-    with connect_db(db_path) as conn:
+    with contextlib.closing(connect_db(db_path)) as conn:
         conn.executescript(SCHEMA_SQL)
         # Migrate existing Phase 1-3 frames table if it lacks vlm_analyzed_at
         frame_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(frames)").fetchall()}
         if "vlm_analyzed_at" not in frame_cols:
             conn.execute("ALTER TABLE frames ADD COLUMN vlm_analyzed_at TEXT")
+            conn.commit()
+        # Migrate existing source_files table if it lacks geometry_analyzed_at
+        sf_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(source_files)").fetchall()}
+        if "geometry_analyzed_at" not in sf_cols:
+            now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+            conn.execute("ALTER TABLE source_files ADD COLUMN geometry_analyzed_at TEXT")
+            has_geom_cols = {"recipe_json", "crop_x", "crop_y", "crop_w", "crop_h", "deskew_deg"}.issubset(
+                frame_cols
+            )
+            if has_geom_cols:
+                conn.execute(
+                    """
+                    UPDATE source_files
+                    SET geometry_analyzed_at = COALESCE(
+                        (SELECT MAX(f.updated_at) FROM frames f WHERE f.source_file_id = source_files.id),
+                        ?
+                    )
+                    WHERE EXISTS (
+                        SELECT 1 FROM frames f
+                        WHERE f.source_file_id = source_files.id
+                          AND (
+                              f.recipe_json != '{}'
+                              OR f.crop_x != 0.0
+                              OR f.crop_y != 0.0
+                              OR f.crop_w != 1.0
+                              OR f.crop_h != 1.0
+                              OR f.deskew_deg != 0.0
+                          )
+                    ) OR (
+                        SELECT COUNT(*) FROM frames f WHERE f.source_file_id = source_files.id
+                    ) > 1
+                    """,
+                    (now_iso,),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE source_files
+                    SET geometry_analyzed_at = COALESCE(
+                        (SELECT MAX(f.updated_at) FROM frames f WHERE f.source_file_id = source_files.id),
+                        ?
+                    )
+                    WHERE (
+                        SELECT COUNT(*) FROM frames f WHERE f.source_file_id = source_files.id
+                    ) > 1
+                    """,
+                    (now_iso,),
+                )
+            conn.commit()
         # Migrate existing Phase 1-3 jobs table if it lacks 'ai_download' in CHECK constraint
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
         ).fetchone()
         if row is not None and row["sql"] and "'ai_download'" not in str(row["sql"]):
-            conn.executescript(
-                """
-                CREATE TABLE jobs_v2 (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    job_type TEXT NOT NULL CHECK(job_type IN ('scan', 'analyze_geometry', 'analyze_vlm', 'ai_download', 'export')),
-                    status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
-                    total_items INTEGER NOT NULL DEFAULT 0,
-                    completed_items INTEGER NOT NULL DEFAULT 0,
-                    failed_items INTEGER NOT NULL DEFAULT 0,
-                    message TEXT,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT
-                );
-                INSERT INTO jobs_v2 (id, job_type, status, total_items, completed_items, failed_items, message, started_at, finished_at)
-                SELECT id, job_type, status, total_items, completed_items, failed_items, message, started_at, finished_at FROM jobs;
-                DROP TABLE jobs;
-                ALTER TABLE jobs_v2 RENAME TO jobs;
-                """
-            )
+            if conn.in_transaction:
+                conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE jobs_v2 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        job_type TEXT NOT NULL CHECK(job_type IN ('scan', 'analyze_geometry', 'analyze_vlm', 'ai_download', 'export')),
+                        status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+                        total_items INTEGER NOT NULL DEFAULT 0,
+                        completed_items INTEGER NOT NULL DEFAULT 0,
+                        failed_items INTEGER NOT NULL DEFAULT 0,
+                        message TEXT,
+                        started_at TEXT NOT NULL,
+                        finished_at TEXT
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO jobs_v2 (id, job_type, status, total_items, completed_items, failed_items, message, started_at, finished_at)
+                    SELECT id, job_type, status, total_items, completed_items, failed_items, message, started_at, finished_at FROM jobs
+                    """
+                )
+                conn.execute("DROP TABLE jobs")
+                conn.execute("ALTER TABLE jobs_v2 RENAME TO jobs")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        if conn.in_transaction:
+            conn.commit()

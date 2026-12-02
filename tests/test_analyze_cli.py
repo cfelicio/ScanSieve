@@ -150,3 +150,106 @@ def test_cli_analyze_geometry_and_test_render_stress_folder(tmp_path: Path) -> N
         # Before has orange mask (R >> B), after is inverted positive
         assert before_arr[..., 0].mean() > before_arr[..., 2].mean() + 30.0
         assert not np.array_equal(before_arr, after_arr)
+
+
+def test_incremental_geometry_preserves_manual_virtual_frames_and_edits(tmp_path: Path) -> None:
+    """AUD-003: Incremental analyze-geometry must not wipe manual virtual frames or crop edits."""
+    import sqlite3
+    from scansieve.config import get_app_paths
+    from scansieve.db.repository import CatalogRepository
+    from scansieve.db.scanner import scan_root
+    from scansieve.db.schema import init_schema
+    from scansieve.imaging.analyze import analyze_catalog_geometry
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    data_dir = tmp_path / "data"
+    paths = get_app_paths(data_dir)
+
+    img_a = np.full((160, 200, 3), (42000, 31000, 22000), dtype=np.uint16)
+    tifffile.imwrite(scans_dir / "file_a.tif", img_a, photometric="rgb", metadata=None)
+
+    scan_root(scans_dir, paths=paths, workers=1)
+    s1 = analyze_catalog_geometry(paths=paths, workers=1, recompute=False)
+    assert s1.analyzed == 1
+
+    repo = CatalogRepository(paths.db_path)
+    frames_a, _ = repo.list_frames()
+    assert len(frames_a) == 1
+    src_a_id = frames_a[0]["source_file_id"]
+    orig_frame_id = frames_a[0]["id"]
+
+    # User edits crop on frame 0 and adds a manual virtual frame box
+    repo.update_frame(orig_frame_id, {"crop_x": 0.11, "crop_y": 0.12, "crop_w": 0.44, "crop_h": 0.45})
+    manual = repo.add_virtual_frame(src_a_id, crop_x=0.55, crop_y=0.55, crop_w=0.35, crop_h=0.35)
+    assert isinstance(manual["recipe"], dict) and "auto_levels" in manual["recipe"]
+
+    # Add a new file B, scan, and run incremental analyze-geometry (recompute=False)
+    img_b = np.full((160, 200, 3), (25000, 42000, 30000), dtype=np.uint16)
+    tifffile.imwrite(scans_dir / "file_b.tif", img_b, photometric="rgb", metadata=None)
+    scan_root(scans_dir, paths=paths, workers=1)
+
+    s2 = analyze_catalog_geometry(paths=paths, workers=1, recompute=False)
+    assert s2.analyzed == 1  # Only file_b analyzed
+
+    after_frames, _ = repo.list_frames(per_page=20)
+    a_after = [f for f in after_frames if f["source_file_id"] == src_a_id]
+    assert len(a_after) == 2
+    assert abs(a_after[0]["crop_x"] - 0.11) < 1e-6
+    assert abs(a_after[1]["crop_x"] - 0.55) < 1e-6
+
+    # Migration backfill test: pre-geometry_analyzed_at DB should mark edited sources as analyzed
+    mig_db = tmp_path / "mig.db"
+    with sqlite3.connect(str(mig_db)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE roots (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, label TEXT, is_online INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_scanned_at TEXT);
+            CREATE TABLE source_files (id INTEGER PRIMARY KEY AUTOINCREMENT, root_id INTEGER NOT NULL, rel_path TEXT NOT NULL, abs_path_norm TEXT NOT NULL, file_size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, sha256_head TEXT NOT NULL, status TEXT NOT NULL, width INTEGER, height INTEGER, bit_depth INTEGER, channels INTEGER, has_ir_channel INTEGER NOT NULL DEFAULT 0, icc_name TEXT, icc_bytes BLOB, scanner_make TEXT, scanner_model TEXT, scanner_software TEXT, scan_datetime TEXT, dpi_x REAL, dpi_y REAL, is_multiframe INTEGER NOT NULL DEFAULT 0, preview_rel_path TEXT, proxy_rel_path TEXT, error_message TEXT, UNIQUE(root_id, rel_path));
+            CREATE TABLE frames (id INTEGER PRIMARY KEY AUTOINCREMENT, source_file_id INTEGER NOT NULL, frame_index INTEGER NOT NULL DEFAULT 0, crop_x REAL NOT NULL DEFAULT 0.0, crop_y REAL NOT NULL DEFAULT 0.0, crop_w REAL NOT NULL DEFAULT 1.0, crop_h REAL NOT NULL DEFAULT 1.0, deskew_deg REAL NOT NULL DEFAULT 0.0, crop_confidence REAL NOT NULL DEFAULT 1.0, rotation_deg INTEGER NOT NULL DEFAULT 0, rotation_confidence REAL NOT NULL DEFAULT 1.0, is_bw INTEGER NOT NULL DEFAULT 0, is_uninverted_neg INTEGER NOT NULL DEFAULT 0, recipe_json TEXT NOT NULL DEFAULT '{}', date_raw_text TEXT, date_iso TEXT, date_source TEXT NOT NULL DEFAULT 'none', date_ambiguous INTEGER NOT NULL DEFAULT 0, date_confidence REAL NOT NULL DEFAULT 0.0, needs_review INTEGER NOT NULL DEFAULT 0, review_reasons_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'pending', vlm_notes TEXT, vlm_analyzed_at TEXT, updated_at TEXT NOT NULL, UNIQUE(source_file_id, frame_index));
+            INSERT INTO roots (id, path, created_at) VALUES (1, '/scans', '2026-01-01T00:00:00Z');
+            INSERT INTO source_files (id, root_id, rel_path, abs_path_norm, file_size, mtime_ns, sha256_head, status) VALUES (1, 1, 'analyzed.tif', '/scans/analyzed.tif', 100, 1, 'abc', 'active');
+            INSERT INTO source_files (id, root_id, rel_path, abs_path_norm, file_size, mtime_ns, sha256_head, status) VALUES (2, 1, 'fresh.tif', '/scans/fresh.tif', 100, 1, 'def', 'active');
+            INSERT INTO frames (source_file_id, frame_index, crop_x, recipe_json, updated_at) VALUES (1, 0, 0.1, '{"auto_levels":true}', '2026-01-02T00:00:00Z');
+            INSERT INTO frames (source_file_id, frame_index, recipe_json, updated_at) VALUES (2, 0, '{}', '2026-01-02T00:00:00Z');
+            """
+        )
+    init_schema(mig_db)
+    mig_repo = CatalogRepository(mig_db)
+    pending_sources = mig_repo.list_sources_for_geometry(recompute=False)
+    assert [int(r["id"]) for r in pending_sources] == [2]
+
+
+def test_analyze_geometry_all_failed_marks_job_failed_with_error(tmp_path: Path, monkeypatch) -> None:
+    """AUD-011: 100%-failed geometry job must end in status='failed' with surfaced error details."""
+    from scansieve.config import get_app_paths
+    from scansieve.db.repository import CatalogRepository
+    from scansieve.db.scanner import scan_root
+    from scansieve.imaging.analyze import _GeometryWorkerResult, analyze_catalog_geometry
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    tifffile.imwrite(
+        scans_dir / "bad.tif",
+        np.full((120, 120, 3), 30000, dtype=np.uint16),
+        photometric="rgb",
+        metadata=None,
+    )
+    paths = get_app_paths(tmp_path / "data")
+    scan_root(scans_dir, paths=paths, workers=1)
+
+    def _fail_worker(task):
+        return _GeometryWorkerResult(
+            source_file_id=task.source_file_id,
+            is_multiframe=False,
+            frames=[],
+            error_message="SimulatedCorruptError: bad tile",
+        )
+
+    monkeypatch.setattr("scansieve.imaging.analyze._analyze_source_worker", _fail_worker)
+    summary = analyze_catalog_geometry(paths=paths, workers=1, recompute=False)
+    assert summary.errors == 1
+    repo = CatalogRepository(paths.db_path)
+    job = repo.list_jobs(limit=1)[0]
+    assert job["status"] == "failed"
+    assert "SimulatedCorruptError" in (job["message"] or "")
+

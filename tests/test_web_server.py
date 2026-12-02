@@ -465,3 +465,227 @@ def test_fs_roots_and_list_endpoints(tmp_path: Path) -> None:
         )
         assert st_mk_bad == 400
 
+
+def test_csrf_protection_origin_sec_fetch_and_content_type(tmp_path: Path) -> None:
+    """AUD-001: Reject cross-origin, wrong-port, cross-site, and non-JSON POST/PATCH/PUT calls."""
+    with running_server(tmp_path / "data") as (_, port):
+        def _raw_post(path: str, headers: dict[str, str], body: bytes) -> tuple[int, dict]:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                conn.request("POST", path, body=body, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                return resp.status, json.loads(raw.decode("utf-8"))
+            finally:
+                conn.close()
+
+        # 1. Cross-origin Origin -> 403
+        st, _ = _raw_post(
+            "/api/crop/settings",
+            {"Content-Type": "application/json", "Origin": "https://evil.example"},
+            b'{"aspect_mode": "keep"}',
+        )
+        assert st == 403
+
+        # 2. Wrong-port loopback Origin -> 403
+        st, _ = _raw_post(
+            "/api/crop/settings",
+            {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port + 1}"},
+            b'{"aspect_mode": "keep"}',
+        )
+        assert st == 403
+
+        # 3. Sec-Fetch-Site: cross-site -> 403
+        st, _ = _raw_post(
+            "/api/crop/settings",
+            {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+            b'{"aspect_mode": "keep"}',
+        )
+        assert st == 403
+
+        # 4. CORS-simple text/plain POST -> 415
+        st, _ = _raw_post(
+            "/api/crop/settings",
+            {"Content-Type": "text/plain"},
+            b'{"aspect_mode": "keep"}',
+        )
+        assert st == 415
+
+        # 5. Valid same-origin + Sec-Fetch-Site: same-origin + application/json -> 200
+        st, data = _raw_post(
+            "/api/crop/settings",
+            {
+                "Content-Type": "application/json; charset=utf-8",
+                "Origin": f"http://127.0.0.1:{port}",
+                "Sec-Fetch-Site": "same-origin",
+            },
+            b'{"aspect_mode": "free"}',
+        )
+        assert st == 200
+        assert data["aspect_mode"] == "free"
+
+
+def test_api_type_errors_return_400_and_413_closes_connection(tmp_path: Path) -> None:
+    """AUD-015: Wrong JSON field types return 400; oversized body returns 413 + Connection: close."""
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    tifffile.imwrite(
+        src_root / "one.tif",
+        np.full((120, 160, 3), (32000, 24000, 18000), dtype=np.uint16),
+        photometric="rgb",
+        metadata=None,
+    )
+
+    with running_server(tmp_path / "data") as (_, port):
+        st, root_res = _http_json(
+            port, "POST", "/api/roots", body={"path": str(src_root), "auto_analyze": False}
+        )
+        assert st == 202
+        _wait_for_jobs_idle(port)
+
+        _, frames_res = _http_json(port, "GET", "/api/frames")
+        fid = frames_res["items"][0]["id"]
+
+        st_null_rot, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"rotation_deg": None})
+        assert st_null_rot == 400
+
+        st_bad_crop, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"crop_x": "bad"})
+        assert st_bad_crop == 400
+
+        # Oversized Content-Length (> 8 MiB) must return 413 and Connection: close
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.putrequest("POST", "/api/crop/settings")
+            conn.putheader("Host", f"127.0.0.1:{port}")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(9 * 1024 * 1024))
+            conn.endheaders()
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 413
+            assert (resp.getheader("Connection") or "").lower() == "close"
+        finally:
+            conn.close()
+
+
+def test_thumbnail_invalidation_prevents_stale_cache_write(tmp_path: Path, monkeypatch) -> None:
+    """AUD-015: Concurrent invalidate_thumbnail during render must not leave a stale cached file."""
+    import threading
+    from scansieve.web import cache as web_cache
+
+    paths = get_app_paths(tmp_path / "data")
+    paths.ensure_dirs()
+    proxy_cache = web_cache.ProxyMemoryCache(max_entries=2)
+    started = threading.Event()
+    proceed = threading.Event()
+
+    def _slow_render(*_args, **_kwargs) -> bytes:
+        started.set()
+        proceed.wait(timeout=3.0)
+        return b"\xff\xd8STALE_JPEG\xff\xd9"
+
+    monkeypatch.setattr(web_cache, "render_frame_jpeg", _slow_render)
+    frame_row = {"id": 42}
+
+    holder: list[bytes] = []
+
+    def _worker() -> None:
+        holder.append(web_cache.get_or_build_thumbnail(paths, proxy_cache, frame_row))
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    assert started.wait(timeout=2.0)
+    web_cache.invalidate_thumbnail(paths, 42)
+    proceed.set()
+    t.join(timeout=3.0)
+    assert not t.is_alive()
+    assert holder == [b"\xff\xd8STALE_JPEG\xff\xd9"]
+    # Because invalidate_thumbnail bumped the generation while render was in flight,
+    # the stale bytes must NOT have been persisted to disk.
+    assert not web_cache.thumb_path_for_frame(paths, 42).exists()
+
+
+def test_job_runner_shutdown_does_not_deadlock_during_vlm(tmp_path: Path, monkeypatch) -> None:
+    """AUD-002: BackgroundJobRunner.shutdown() must not deadlock when a VLM worker is active."""
+    import threading
+    from scansieve.web.jobs import BackgroundJobRunner
+
+    paths = get_app_paths(tmp_path / "data")
+    paths.ensure_dirs()
+    repo = CatalogRepository(paths.db_path)
+    runner = BackgroundJobRunner(paths, repo, no_ai=False)
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _FakeLlamaMgr:
+        def __init__(self, *_a, **_kw) -> None:
+            self.stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+            release.set()
+
+    def _fake_analyze(**_kwargs) -> None:
+        entered.set()
+        release.wait(timeout=3.0)
+
+    monkeypatch.setattr("scansieve.web.jobs.LlamaServerManager", _FakeLlamaMgr)
+    monkeypatch.setattr("scansieve.web.jobs.analyze_catalog_vlm", _fake_analyze)
+
+    runner.submit_vlm_analysis()
+    assert entered.wait(timeout=3.0)
+
+    done = threading.Event()
+
+    def _call_shutdown() -> None:
+        runner.shutdown()
+        done.set()
+
+    st = threading.Thread(target=_call_shutdown)
+    st.start()
+    assert done.wait(timeout=3.0), "BackgroundJobRunner.shutdown() deadlocked!"
+    st.join(timeout=1.0)
+
+
+def test_delete_root_removes_from_catalog_and_preserves_source_files(tmp_path: Path) -> None:
+    """DELETE /api/roots/<id> removes catalog entries & cached previews without touching source files."""
+    src_root = tmp_path / "scans_to_remove"
+    src_root.mkdir()
+    src_file = src_root / "keep_me.tif"
+    tifffile.imwrite(
+        src_file,
+        np.full((120, 160, 3), (32000, 24000, 18000), dtype=np.uint16),
+        photometric="rgb",
+        metadata=None,
+    )
+
+    with running_server(tmp_path / "data") as (_, port):
+        st, root_res = _http_json(
+            port, "POST", "/api/roots", body={"path": str(src_root), "auto_analyze": False}
+        )
+        assert st == 202
+        _wait_for_jobs_idle(port)
+
+        root_id = root_res["root"]["id"]
+        _, frames_before = _http_json(port, "GET", "/api/frames")
+        assert frames_before["total"] == 1
+
+        st_del, del_res = _http_json(port, "DELETE", f"/api/roots/{root_id}")
+        assert st_del == 200
+        assert del_res["deleted_root_id"] == root_id
+        assert del_res["removed_frames"] == 1
+
+        _, roots_after = _http_json(port, "GET", "/api/roots")
+        assert roots_after["roots"] == []
+        _, frames_after = _http_json(port, "GET", "/api/frames")
+        assert frames_after["total"] == 0
+        # Strict Read-Only Source Policy: original file on disk MUST remain untouched
+        assert src_file.is_file()
+
+        # Deleting a non-existent root returns 404
+        st_missing, _ = _http_json(port, "DELETE", f"/api/roots/{root_id}")
+        assert st_missing == 404
+
+
+

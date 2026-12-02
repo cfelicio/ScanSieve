@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import time
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +18,17 @@ from scansieve.db.repository import (
 )
 from scansieve.imaging.color import generate_previews
 from scansieve.imaging.loader import load_full_image
+
+
+def _format_eta(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins}m {rem:02d}s"
+    hours, rem_m = divmod(mins, 60)
+    return f"{hours}h {rem_m:02d}m"
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,8 +134,13 @@ def _is_root_accessible(root_path: Path) -> bool:
         return False
 
 
-def _discover_scan_files(root_path: Path) -> list[tuple[str, Path]]:
+def _discover_scan_files(
+    root_path: Path,
+    *,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> list[tuple[str, Path]]:
     found: list[tuple[str, Path]] = []
+    last_cb = 0.0
     for dirpath, dirnames, filenames in os.walk(root_path):
         dirnames.sort()
         filenames.sort()
@@ -136,6 +153,12 @@ def _discover_scan_files(root_path: Path) -> list[tuple[str, Path]]:
                 continue
             rel = file_path.relative_to(root_path).as_posix()
             found.append((rel, file_path))
+        if on_progress is not None:
+            now_m = time.monotonic()
+            if now_m - last_cb >= 0.4:
+                last_cb = now_m
+                rel_dir = base.relative_to(root_path).as_posix()
+                on_progress(len(found), "." if rel_dir == "." else rel_dir)
     return found
 
 
@@ -190,114 +213,213 @@ def scan_root(
 
     root_id = repo.upsert_root(root_path)
     existing = repo.get_source_snapshots_for_root(root_id)
-    discovered = _discover_scan_files(root_path)
 
-    worker_count = workers if workers is not None and workers >= 1 else default_worker_count()
     if job_id is None:
         job_id = repo.create_job(
             "scan",
-            total_items=len(discovered),
-            message=f"Scanning {root_path}",
+            total_items=0,
+            message=f"Discovering files in {root_path}...",
         )
     else:
         repo.update_job(
             job_id,
             status="running",
-            total_items=len(discovered),
-            message=f"Scanning {root_path}",
+            total_items=0,
+            message=f"Discovering files in {root_path}...",
         )
+
+    def _on_discover_progress(found_count: int, rel_dir: str) -> None:
+        repo.update_job(
+            job_id,
+            status="running",
+            total_items=found_count,
+            message=f"Discovering files... {found_count} found ({rel_dir})",
+        )
+
+    discovered = _discover_scan_files(root_path, on_progress=_on_discover_progress)
+
+    worker_count = workers if workers is not None and workers >= 1 else default_worker_count()
+    repo.update_job(
+        job_id,
+        status="running",
+        total_items=len(discovered),
+        message=f"Found {len(discovered)} files in {root_path}; checking changes...",
+    )
 
     seen_rel_paths: set[str] = set()
     tasks: list[_IngestTask] = []
     skipped_unchanged = 0
+    discovery_errors = 0
+    ingest_errors = 0
+    first_error: str | None = None
     restore_ids: list[int] = []
-
-    for rel_path, abs_path in discovered:
-        seen_rel_paths.add(rel_path)
-        try:
-            stat = abs_path.stat()
-            file_size = int(stat.st_size)
-            mtime_ns = int(stat.st_mtime_ns)
-            sha_head = compute_sha256_head(abs_path)
-        except OSError as exc:
-            repo.upsert_source_and_ensure_frame(
-                SourceIngestPayload(
-                    root_id=root_id,
-                    rel_path=rel_path,
-                    abs_path_norm=normalize_abs_path(abs_path),
-                    file_size=0,
-                    mtime_ns=0,
-                    sha256_head="",
-                    status="error",
-                    error_message=f"{type(exc).__name__}: {exc}",
-                )
-            )
-            continue
-
-        snap = existing.get(rel_path)
-        if snap is not None and snap.file_size == file_size and snap.mtime_ns == mtime_ns and snap.sha256_head == sha_head:
-            has_previews = (
-                snap.preview_rel_path is not None
-                and snap.proxy_rel_path is not None
-                and (app_paths.data_dir / snap.preview_rel_path).is_file()
-                and (app_paths.data_dir / snap.proxy_rel_path).is_file()
-            )
-            if snap.status == "active" and has_previews:
-                skipped_unchanged += 1
-                continue
-            if snap.status == "offline" and has_previews:
-                restore_ids.append(snap.id)
-                skipped_unchanged += 1
-                continue
-
-        preview_rel, proxy_rel = _preview_rel_paths(root_id, rel_path)
-        tasks.append(
-            _IngestTask(
-                root_id=root_id,
-                rel_path=rel_path,
-                abs_path=abs_path,
-                abs_path_norm=normalize_abs_path(abs_path),
-                file_size=file_size,
-                mtime_ns=mtime_ns,
-                sha256_head=sha_head,
-                data_dir=app_paths.data_dir,
-                preview_rel_path=preview_rel,
-                proxy_rel_path=proxy_rel,
-            )
-        )
-
-    restored_online = repo.mark_source_files_active(restore_ids)
-
-    payloads: list[SourceIngestPayload] = []
-    if tasks:
-        if len(tasks) > 1 and worker_count > 1:
-            actual_workers = min(worker_count, len(tasks))
-            with ProcessPoolExecutor(max_workers=actual_workers) as pool:
-                payloads = list(pool.map(_ingest_single_file_worker, tasks))
-        else:
-            payloads = [_ingest_single_file_worker(t) for t in tasks]
-
     ingested = 0
     errors = 0
-    for payload in payloads:
-        repo.upsert_source_and_ensure_frame(payload)
-        if payload.status == "active":
-            ingested += 1
-        else:
-            errors += 1
+    total_discovered = len(discovered)
 
-    missing_rel_paths = [
-        rel for rel, snap in existing.items() if rel not in seen_rel_paths and snap.status != "offline"
-    ]
-    marked_offline = repo.mark_source_files_offline(root_id, missing_rel_paths)
-    repo.mark_root_online(root_id, is_online=True, scanned=True)
+    try:
+        check_t0 = time.monotonic()
+        last_ui_update = 0.0
+        for idx, (rel_path, abs_path) in enumerate(discovered, start=1):
+            seen_rel_paths.add(rel_path)
+            try:
+                stat = abs_path.stat()
+                file_size = int(stat.st_size)
+                mtime_ns = int(stat.st_mtime_ns)
+                sha_head = compute_sha256_head(abs_path)
+            except OSError as exc:
+                discovery_errors += 1
+                err_msg = f"{type(exc).__name__}: {exc}"
+                if first_error is None:
+                    first_error = f"{rel_path}: {err_msg}"
+                repo.upsert_source_and_ensure_frame(
+                    SourceIngestPayload(
+                        root_id=root_id,
+                        rel_path=rel_path,
+                        abs_path_norm=normalize_abs_path(abs_path),
+                        file_size=0,
+                        mtime_ns=0,
+                        sha256_head="",
+                        status="error",
+                        error_message=err_msg,
+                    )
+                )
+                continue
 
+            snap = existing.get(rel_path)
+            if snap is not None and snap.file_size == file_size and snap.mtime_ns == mtime_ns and snap.sha256_head == sha_head:
+                has_previews = (
+                    snap.preview_rel_path is not None
+                    and snap.proxy_rel_path is not None
+                    and (app_paths.data_dir / snap.preview_rel_path).is_file()
+                    and (app_paths.data_dir / snap.proxy_rel_path).is_file()
+                )
+                if snap.status == "active" and has_previews:
+                    skipped_unchanged += 1
+                    now_m = time.monotonic()
+                    if now_m - last_ui_update >= 0.4:
+                        last_ui_update = now_m
+                        elapsed = max(0.001, now_m - check_t0)
+                        eta = _format_eta((total_discovered - idx) / (idx / elapsed))
+                        repo.update_job(
+                            job_id,
+                            completed_items=skipped_unchanged,
+                            failed_items=discovery_errors,
+                            message=f"Checking files {idx}/{total_discovered} ({skipped_unchanged} unchanged, ETA ~{eta}) - {rel_path}",
+                        )
+                    continue
+                if snap.status == "offline" and has_previews:
+                    restore_ids.append(snap.id)
+                    skipped_unchanged += 1
+                    continue
+
+            preview_rel, proxy_rel = _preview_rel_paths(root_id, rel_path)
+            tasks.append(
+                _IngestTask(
+                    root_id=root_id,
+                    rel_path=rel_path,
+                    abs_path=abs_path,
+                    abs_path_norm=normalize_abs_path(abs_path),
+                    file_size=file_size,
+                    mtime_ns=mtime_ns,
+                    sha256_head=sha_head,
+                    data_dir=app_paths.data_dir,
+                    preview_rel_path=preview_rel,
+                    proxy_rel_path=proxy_rel,
+                )
+            )
+            now_m = time.monotonic()
+            if now_m - last_ui_update >= 0.4:
+                last_ui_update = now_m
+                elapsed = max(0.001, now_m - check_t0)
+                eta = _format_eta((total_discovered - idx) / (idx / elapsed))
+                repo.update_job(
+                    job_id,
+                    completed_items=skipped_unchanged,
+                    failed_items=discovery_errors,
+                    message=f"Checking files {idx}/{total_discovered} ({len(tasks)} to ingest, ETA ~{eta}) - {rel_path}",
+                )
+
+        restored_online = repo.mark_source_files_active(restore_ids)
+
+        if tasks:
+            total_tasks = len(tasks)
+            ingest_t0 = time.monotonic()
+            last_ui_update = 0.0
+            processed_tasks = 0
+            repo.update_job(
+                job_id,
+                completed_items=skipped_unchanged,
+                failed_items=discovery_errors,
+                message=f"Building previews 0/{total_tasks} ({worker_count} workers)...",
+            )
+
+            def _record_payload(payload: SourceIngestPayload) -> None:
+                nonlocal ingested, ingest_errors, first_error, processed_tasks, last_ui_update
+                repo.upsert_source_and_ensure_frame(payload)
+                processed_tasks += 1
+                if payload.status == "active":
+                    ingested += 1
+                else:
+                    ingest_errors += 1
+                    if first_error is None and payload.error_message:
+                        first_error = f"{payload.rel_path}: {payload.error_message}"
+
+                now_m = time.monotonic()
+                if processed_tasks == total_tasks or (now_m - last_ui_update) >= 0.4:
+                    last_ui_update = now_m
+                    elapsed = max(0.001, now_m - ingest_t0)
+                    rate = processed_tasks / elapsed
+                    remaining = max(0, total_tasks - processed_tasks)
+                    eta_str = _format_eta(remaining / rate) if rate > 0 else "-"
+                    repo.update_job(
+                        job_id,
+                        completed_items=skipped_unchanged + ingested,
+                        failed_items=discovery_errors + ingest_errors,
+                        message=(
+                            f"Building previews {processed_tasks}/{total_tasks} "
+                            f"({rate:.1f}/s, ETA ~{eta_str}) - {payload.rel_path}"
+                        ),
+                    )
+
+            if total_tasks > 1 and worker_count > 1:
+                actual_workers = min(worker_count, total_tasks)
+                with ProcessPoolExecutor(max_workers=actual_workers) as pool:
+                    futures = [pool.submit(_ingest_single_file_worker, t) for t in tasks]
+                    for fut in as_completed(futures):
+                        _record_payload(fut.result())
+            else:
+                for t in tasks:
+                    _record_payload(_ingest_single_file_worker(t))
+
+        errors = discovery_errors + ingest_errors
+
+        missing_rel_paths = [
+            rel for rel, snap in existing.items() if rel not in seen_rel_paths and snap.status != "offline"
+        ]
+        marked_offline = repo.mark_source_files_offline(root_id, missing_rel_paths)
+        repo.mark_root_online(root_id, is_online=True, scanned=True)
+    except BaseException as exc:
+        repo.finish_job(
+            job_id,
+            status="failed",
+            completed_items=skipped_unchanged + ingested,
+            failed_items=max(discovery_errors + ingest_errors, 1),
+            message=f"Scan aborted: {type(exc).__name__}: {exc}",
+        )
+        raise
+
+    completed_total = skipped_unchanged + ingested
+    job_status = "failed" if (len(discovered) > 0 and completed_total == 0 and errors > 0) else "completed"
+    err_suffix = f", {errors} error(s)" if errors > 0 else ""
+    if first_error and errors > 0:
+        err_suffix += f": {first_error}"
     repo.finish_job(
         job_id,
-        status="completed",
-        completed_items=skipped_unchanged + ingested,
+        status=job_status,
+        completed_items=completed_total,
         failed_items=errors,
-        message=f"Scanned {len(discovered)} files ({ingested} ingested, {skipped_unchanged} unchanged)",
+        message=f"Scanned {len(discovered)} files ({ingested} ingested, {skipped_unchanged} unchanged{err_suffix})",
     )
 
     return ScanSummary(

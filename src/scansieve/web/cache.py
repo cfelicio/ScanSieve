@@ -167,21 +167,9 @@ def thumb_path_for_frame(paths: AppPaths, frame_id: int) -> Path:
     return paths.thumbs_dir / f"frame_{frame_id}.jpg"
 
 
-def invalidate_thumbnail(paths: AppPaths, frame_id: int) -> None:
-    path = thumb_path_for_frame(paths, frame_id)
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
-def invalidate_thumbnails(paths: AppPaths, frame_ids: list[int]) -> None:
-    for fid in frame_ids:
-        invalidate_thumbnail(paths, fid)
-
-
 _thumb_locks_guard = threading.Lock()
 _thumb_locks: dict[int, threading.Lock] = {}
+_thumb_generations: dict[int, int] = {}
 
 
 def _get_thumb_lock(frame_id: int) -> threading.Lock:
@@ -193,6 +181,22 @@ def _get_thumb_lock(frame_id: int) -> threading.Lock:
         return lock
 
 
+def invalidate_thumbnail(paths: AppPaths, frame_id: int) -> None:
+    lock = _get_thumb_lock(frame_id)
+    with lock:
+        _thumb_generations[frame_id] = _thumb_generations.get(frame_id, 0) + 1
+        path = thumb_path_for_frame(paths, frame_id)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def invalidate_thumbnails(paths: AppPaths, frame_ids: list[int]) -> None:
+    for fid in frame_ids:
+        invalidate_thumbnail(paths, fid)
+
+
 def get_or_build_thumbnail(
     paths: AppPaths,
     cache: ProxyMemoryCache,
@@ -201,12 +205,6 @@ def get_or_build_thumbnail(
     """Serve cached cropped sRGB thumbnail JPEG or build it atomically on demand."""
     frame_id = int(frame_row["id"])
     tpath = thumb_path_for_frame(paths, frame_id)
-    if tpath.is_file():
-        try:
-            return tpath.read_bytes()
-        except OSError:
-            pass
-
     lock = _get_thumb_lock(frame_id)
     with lock:
         if tpath.is_file():
@@ -214,19 +212,24 @@ def get_or_build_thumbnail(
                 return tpath.read_bytes()
             except OSError:
                 pass
-        jpeg_bytes = render_frame_jpeg(
-            paths,
-            cache,
-            frame_row,
-            mode="after",
-            max_edge=THUMB_MAX_EDGE,
-            jpeg_quality=THUMB_JPEG_QUALITY,
-        )
-        tpath.parent.mkdir(parents=True, exist_ok=True)
-        tmp = tpath.with_name(f".{tpath.name}.{threading.get_ident()}.tmp")
-        try:
-            tmp.write_bytes(jpeg_bytes)
-            tmp.replace(tpath)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return jpeg_bytes
+        gen_before = _thumb_generations.get(frame_id, 0)
+
+    jpeg_bytes = render_frame_jpeg(
+        paths,
+        cache,
+        frame_row,
+        mode="after",
+        max_edge=THUMB_MAX_EDGE,
+        jpeg_quality=THUMB_JPEG_QUALITY,
+    )
+
+    with lock:
+        if _thumb_generations.get(frame_id, 0) == gen_before:
+            tpath.parent.mkdir(parents=True, exist_ok=True)
+            tmp = tpath.with_name(f".{tpath.name}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_bytes(jpeg_bytes)
+                tmp.replace(tpath)
+            finally:
+                tmp.unlink(missing_ok=True)
+    return jpeg_bytes

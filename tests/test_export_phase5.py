@@ -391,19 +391,35 @@ def test_metadata_helpers_and_exiftool_invocation(tmp_path: Path) -> None:
         source_rel_path="Roll01/scan_01.nef",
         frame_index=0,
     )
-    with patch("scansieve.export.metadata.subprocess.run") as mock_run:
-        mock_run.return_value.returncode = 0
-        apply_exiftool_metadata(target, meta, "exiftool")
-        cmd = mock_run.call_args[0][0]
+    captured_lines: list[str] = []
+    captured_argfile: list[Path] = []
+    captured_kwargs: dict = {}
+
+    def _capture_run(cmd, **kwargs):
+        captured_kwargs.update(kwargs)
         assert cmd[0] == "exiftool"
-        assert "-EXIF:DateTimeOriginal=1998:07:14 12:00:00" in cmd
-        assert "-XMP-photoshop:DateCreated=1998-07-14" in cmd
-        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in cmd
-        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in cmd
-        assert not any(a.startswith("-XMP:DateCreated=") for a in cmd)
-        assert not any(a == "-XMP-photoshop:DateCreated=2015-08-05T19:40:44" for a in cmd)
-        assert any(a.startswith("-Software=Nikon Scan 4.0.3 W; ScanSieve") for a in cmd)
-        assert any(a.startswith("-EXIF:UserComment=ScanSieve source=Roll01/scan_01.nef#frame=1") for a in cmd)
+        assert cmd[1] == "-@"
+        af = Path(cmd[2])
+        captured_argfile.append(af)
+        captured_lines.extend(af.read_text(encoding="utf-8").splitlines())
+        res = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        return res
+
+    with patch("scansieve.export.metadata.subprocess.run", side_effect=_capture_run):
+        apply_exiftool_metadata(target, meta, "exiftool")
+        assert captured_kwargs.get("encoding") == "utf-8"
+        assert "-charset" in captured_lines
+        assert "filename=utf8" in captured_lines
+        assert "-EXIF:DateTimeOriginal=1998:07:14 12:00:00" in captured_lines
+        assert "-XMP-photoshop:DateCreated=1998-07-14" in captured_lines
+        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in captured_lines
+        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in captured_lines
+        assert not any(a.startswith("-XMP:DateCreated=") for a in captured_lines)
+        assert not any(a == "-XMP-photoshop:DateCreated=2015-08-05T19:40:44" for a in captured_lines)
+        assert any(a.startswith("-Software=Nikon Scan 4.0.3 W; ScanSieve") for a in captured_lines)
+        assert any(a.startswith("-EXIF:UserComment=ScanSieve source=Roll01/scan_01.nef#frame=1") for a in captured_lines)
+        assert captured_lines[-2:] == ["--", str(target)]
+        assert not captured_argfile[0].exists()
 
 
 def test_partial_photo_date_and_scan_datetime_no_tag_collision(tmp_path: Path) -> None:
@@ -424,16 +440,20 @@ def test_partial_photo_date_and_scan_datetime_no_tag_collision(tmp_path: Path) -
     assert 'scansieve:PhotoDate="1998-07"' in xmp_partial
     assert 'photoshop:DateCreated="2015-08-05T19:40:44"' not in xmp_partial
 
-    with patch("scansieve.export.metadata.subprocess.run") as mock_run:
-        mock_run.return_value.returncode = 0
+    captured_lines: list[str] = []
+
+    def _capture_partial(cmd, **_kwargs):
+        captured_lines.extend(Path(cmd[2]).read_text(encoding="utf-8").splitlines())
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with patch("scansieve.export.metadata.subprocess.run", side_effect=_capture_partial):
         apply_exiftool_metadata(target, meta_partial, "exiftool")
-        cmd = mock_run.call_args[0][0]
-        assert "-EXIF:DateTimeOriginal=1998:07" in cmd
-        assert "-XMP-photoshop:DateCreated=1998-07" in cmd
-        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in cmd
-        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in cmd
-        assert len([a for a in cmd if a.startswith("-XMP-photoshop:DateCreated=")]) == 1
-        assert not any("DateCreated=2015-08-05" in a for a in cmd)
+        assert "-EXIF:DateTimeOriginal=1998:07" in captured_lines
+        assert "-XMP-photoshop:DateCreated=1998-07" in captured_lines
+        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in captured_lines
+        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in captured_lines
+        assert len([a for a in captured_lines if a.startswith("-XMP-photoshop:DateCreated=")]) == 1
+        assert not any("DateCreated=2015-08-05" in a for a in captured_lines)
 
     # Undated photo (date_iso=None) with scan_datetime must NOT populate photoshop:DateCreated or DateTimeOriginal
     meta_undated = FrameExportMetadata(
@@ -444,14 +464,18 @@ def test_partial_photo_date_and_scan_datetime_no_tag_collision(tmp_path: Path) -
     assert 'xmp:CreateDate="2015-08-05T19:40:44"' in xmp_undated
     assert "photoshop:DateCreated=" not in xmp_undated
 
-    with patch("scansieve.export.metadata.subprocess.run") as mock_run:
-        mock_run.return_value.returncode = 0
+    undated_lines: list[str] = []
+
+    def _capture_undated(cmd, **_kwargs):
+        undated_lines.extend(Path(cmd[2]).read_text(encoding="utf-8").splitlines())
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with patch("scansieve.export.metadata.subprocess.run", side_effect=_capture_undated):
         apply_exiftool_metadata(target, meta_undated, "exiftool")
-        cmd_undated = mock_run.call_args[0][0]
-        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in cmd_undated
-        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in cmd_undated
-        assert not any(a.startswith("-EXIF:DateTimeOriginal=") for a in cmd_undated)
-        assert not any("DateCreated=" in a for a in cmd_undated)
+        assert "-EXIF:CreateDate=2015:08:05 19:40:44" in undated_lines
+        assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in undated_lines
+        assert not any(a.startswith("-EXIF:DateTimeOriginal=") for a in undated_lines)
+        assert not any("DateCreated=" in a for a in undated_lines)
 
 
 def test_parallel_process_pool_export_and_avif(tmp_path: Path) -> None:
@@ -621,4 +645,165 @@ def test_atomic_export_no_orphaned_tiff_when_viewing_copy_fails(
     assert not master_dest.exists()
     assert not viewing_dest.exists()
     assert not list(out_dir.glob("*.tmp*"))
+
+
+def test_exiftool_unicode_path_argfile_and_cleanup(tmp_path: Path) -> None:
+    """AUD-013: Unicode paths use UTF-8 -@ argfile with -charset filename=utf8 and -- separator."""
+    from scansieve.export.metadata import FrameExportMetadata, apply_exiftool_metadata
+
+    target = tmp_path / "日本語_café.tif"
+    target.write_bytes(b"II*\x00")
+    meta = FrameExportMetadata(date_iso="1999-05-01")
+
+    seen_argfile: list[Path] = []
+    seen_lines: list[str] = []
+    seen_encoding: list[str | None] = []
+
+    def _fake_run(cmd, **kwargs):
+        assert cmd[0] == "exiftool" and cmd[1] == "-@"
+        af = Path(cmd[2])
+        seen_argfile.append(af)
+        seen_lines.extend(af.read_text(encoding="utf-8").splitlines())
+        seen_encoding.append(kwargs.get("encoding"))
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with patch("scansieve.export.metadata.subprocess.run", side_effect=_fake_run):
+        apply_exiftool_metadata(target, meta, "exiftool")
+
+    assert seen_encoding == ["utf-8"]
+    assert "filename=utf8" in seen_lines
+    assert seen_lines[-2:] == ["--", str(target)]
+    assert not seen_argfile[0].exists()
+
+
+def test_offline_roots_excluded_and_root_folder_filter_matches(tmp_path: Path) -> None:
+    """AUD-012: Offline-only export fails upfront; mixed online+offline warns; root folder '.' matches root files."""
+    online_root = tmp_path / "online_scans"
+    offline_root = tmp_path / "offline_scans"
+    (online_root / "sub").mkdir(parents=True)
+    offline_root.mkdir(parents=True)
+
+    tifffile.imwrite(online_root / "root_level.tif", _make_bordered_u16(120, 120, seed=1), photometric="rgb", metadata=None)
+    tifffile.imwrite(online_root / "sub" / "nested.tif", _make_bordered_u16(120, 120, seed=2), photometric="rgb", metadata=None)
+    tifffile.imwrite(offline_root / "off_frame.tif", _make_bordered_u16(120, 120, seed=3), photometric="rgb", metadata=None)
+
+    paths = get_app_paths(tmp_path / "data")
+    s_on = scan_root(online_root, paths=paths, workers=1)
+    s_off = scan_root(offline_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+
+    all_frames, _ = repo.list_frames(per_page=20)
+    for fr in all_frames:
+        repo.update_frame(fr["id"], {"status": "approved"})
+
+    # Root-level folder filter "" / "." matches only root_level.tif (not sub/nested.tif)
+    root_only_dot = repo.list_frames_for_export(scope="approved", root_id=s_on.root_id, folder=".")
+    root_only_empty = repo.list_frames_for_export(scope="approved", root_id=s_on.root_id, folder="")
+    assert [r["rel_path"] for r in root_only_dot] == ["root_level.tif"]
+    assert [r["rel_path"] for r in root_only_empty] == ["root_level.tif"]
+
+    # Take offline_root offline
+    repo.mark_root_online(s_off.root_id, is_online=False)
+
+    # Targeting only the offline root fails upfront
+    with pytest.raises(ValueError, match="offline"):
+        run_export(
+            tmp_path / "out_off_only",
+            ExportProfile(scope="approved", export_masters=False, export_viewing=True),
+            paths=paths,
+            root_id=s_off.root_id,
+            workers=1,
+            use_exiftool=False,
+        )
+
+    # Mixed export exports online frames and reports skipped_offline_count == 1
+    summary = run_export(
+        tmp_path / "out_mixed",
+        ExportProfile(scope="approved", export_masters=False, export_viewing=True),
+        paths=paths,
+        workers=1,
+        use_exiftool=False,
+    )
+    assert summary.completed_items == 2
+    assert summary.skipped_offline_count == 1
+    assert summary.warning_message is not None
+
+
+def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_false(tmp_path: Path) -> None:
+    """AUD-019: Sanitize CON/AUX/LPT1, catch {stem.foo} AttributeError, avoid overwrite=False collisions."""
+    from scansieve.export.profile import _sanitize_rel_segments, render_frame_stem_relpath
+
+    assert _sanitize_rel_segments("CON/aux.tif/LPT1/ok") == ["_CON", "_aux.tif", "_LPT1", "ok"]
+
+    with pytest.raises(ValueError, match="Invalid export folder template"):
+        render_frame_stem_relpath(
+            rel_path="roll/frame.tif",
+            frame_index=0,
+            frame_count=1,
+            is_multiframe=False,
+            date_iso="1998-07-14",
+            profile=ExportProfile(folder_organization="custom", dated_template="{stem.foo}"),
+        )
+
+    # Two back-to-back queued exports with overwrite=False targeting same output folder
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    tifffile.imwrite(src_root / "dup.tif", _make_bordered_u16(120, 120, seed=7), photometric="rgb", metadata=None)
+    paths = get_app_paths(tmp_path / "data")
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+    items, _ = repo.list_frames()
+    fid = items[0]["id"]
+    repo.update_frame(fid, {"status": "approved"})
+
+    out_dir = tmp_path / "out_no_overwrite"
+    prof = ExportProfile(scope="approved", export_masters=True, export_viewing=True, overwrite=False)
+    from scansieve.export.runner import create_export_run_record, execute_export_run
+
+    # Plan BOTH runs before executing either (simulates queued web exports)
+    run1 = create_export_run_record(repo=repo, destination_dir=out_dir, profile=prof)
+    run2 = create_export_run_record(repo=repo, destination_dir=out_dir, profile=prof)
+    s1 = execute_export_run(run1, paths=paths, workers=1, use_exiftool=False)
+    s2 = execute_export_run(run2, paths=paths, workers=1, use_exiftool=False)
+    assert s1.completed_items == 1 and s2.completed_items == 1
+    assert (out_dir / "dup.tif").is_file()
+    assert (out_dir / "dup.jpg").is_file()
+    assert (out_dir / "dup_2.tif").is_file()
+    assert (out_dir / "dup_2.jpg").is_file()
+
+
+def test_export_retry_exception_marks_both_job_and_run_failed(tmp_path: Path, monkeypatch) -> None:
+    """AUD-011: Failing submit_export_retry must mark both jobs and export_runs as failed."""
+    from scansieve.export.runner import create_export_run_record
+    from scansieve.web.jobs import BackgroundJobRunner
+
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    tifffile.imwrite(src_root / "r.tif", _make_bordered_u16(120, 120, seed=9), photometric="rgb", metadata=None)
+    paths = get_app_paths(tmp_path / "data")
+    scan_root(src_root, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+    items, _ = repo.list_frames()
+    fid = items[0]["id"]
+    repo.update_frame(fid, {"status": "approved"})
+
+    run_id = create_export_run_record(
+        repo=repo,
+        destination_dir=tmp_path / "out_retry",
+        profile=ExportProfile(scope="approved", export_masters=False, export_viewing=True),
+    )
+
+    monkeypatch.setattr(
+        "scansieve.web.jobs.execute_export_run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("retry boom")),
+    )
+    runner = BackgroundJobRunner(paths, repo, no_ai=True)
+    job_id = runner.submit_export_retry(run_id)
+    runner.shutdown()
+
+    job = repo.get_job(job_id)
+    run = repo.get_export_run(run_id)
+    assert job is not None and job["status"] == "failed"
+    assert run is not None and run["status"] == "failed"
+
 

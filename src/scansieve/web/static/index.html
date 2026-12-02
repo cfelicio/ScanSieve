@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScanSieve — Film Archive Review</title>
+  <title>ScanSieve - Film Archive Review</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -131,7 +131,7 @@
               </div>
 
               <div class="toolbar-group toolbar-title">
-                <span id="inspectorFilename" class="inspector-filename">—</span>
+                <span id="inspectorFilename" class="inspector-filename">-</span>
                 <div id="siblingPills" class="sibling-pills"></div>
               </div>
 
@@ -434,11 +434,11 @@
             <div>
               <label class="field-label" for="selAiModelProfile">Vision Model Profile</label>
               <select id="selAiModelProfile" class="select-input full-width">
-                <option value="lite">Lite: Qwen2.5-VL-3B (Q4_K_M, ~2.6 GiB — 4–6 GB VRAM)</option>
-                <option value="default">Default: Qwen2.5-VL-7B (Q4_K_M, ~5.2 GiB — 8+ GB VRAM)</option>
-                <option value="qwen3_8b">Qwen3-VL-8B (Q4_K_M + F16 vision, ~5.8 GiB — 8+ GB VRAM)</option>
-                <option value="quality">High Quality: Qwen3-VL-8B (Q8_0 + F16 vision, ~9.2 GiB — 12+ GB VRAM)</option>
-                <option value="ultra">Ultra: Qwen3-VL-30B-A3B MoE (Q4_K_M + F16 vision, ~18.3 GiB — 24+ GB VRAM)</option>
+                <option value="lite">Lite: Qwen2.5-VL-3B (Q4_K_M, ~2.6 GiB, 4–6 GB VRAM)</option>
+                <option value="default">Default: Qwen2.5-VL-7B (Q4_K_M, ~5.2 GiB, 8+ GB VRAM)</option>
+                <option value="qwen3_8b">Qwen3-VL-8B (Q4_K_M + F16 vision, ~5.8 GiB, 8+ GB VRAM)</option>
+                <option value="quality">High Quality: Qwen3-VL-8B (Q8_0 + F16 vision, ~9.2 GiB, 12+ GB VRAM)</option>
+                <option value="ultra">Ultra: Qwen3-VL-30B-A3B MoE (Q4_K_M + F16 vision, ~18.3 GiB, 24+ GB VRAM)</option>
               </select>
             </div>
           </div>
@@ -546,7 +546,7 @@
               <select id="selExportCompression" class="select-input full-width">
                 <option value="adobe_deflate">Adobe Deflate (universal, recommended)</option>
                 <option value="lzw">LZW (universal)</option>
-                <option value="zstd">ZSTD (smaller; Lightroom/GIMP — not Windows Photos)</option>
+                <option value="zstd">ZSTD (smaller; Lightroom/GIMP, not Windows Photos)</option>
                 <option value="none">Uncompressed</option>
               </select>
             </div>
@@ -582,7 +582,7 @@
           <div>
             <label class="field-label" for="selExportFolderMode">Output Folder Organization</label>
             <select id="selExportFolderMode" class="select-input full-width">
-              <option value="preserve">Preserve input folder structure (recommended — dates stored in EXIF/XMP)</option>
+              <option value="preserve">Preserve input folder structure (recommended; dates stored in EXIF/XMP)</option>
               <option value="preserve_by_date">Preserve input folders + Year/Month subfolders inside each</option>
               <option value="by_date">Organize globally by Year / Year-Month (flattens input folders)</option>
               <option value="custom">Custom folder templates</option>

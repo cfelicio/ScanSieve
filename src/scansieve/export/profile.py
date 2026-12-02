@@ -149,6 +149,18 @@ def viewing_extension(viewing_format: str) -> str:
     raise ValueError(f"Unsupported viewing format: {viewing_format!r}")
 
 
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
 def _sanitize_rel_segments(raw_path: str) -> list[str]:
     """Split a rendered template path into safe filesystem path segments."""
     normalized = raw_path.replace("\\", "/")
@@ -160,6 +172,9 @@ def _sanitize_rel_segments(raw_path: str) -> list[str]:
         clean = _INVALID_SEGMENT_CHARS.sub("_", clean)
         clean = clean.rstrip(". ")
         if clean:
+            stem_upper = clean.split(".", 1)[0].upper()
+            if stem_upper in _WINDOWS_RESERVED_NAMES:
+                clean = f"_{clean}"
             parts.append(clean)
     return parts
 
@@ -222,7 +237,7 @@ def render_frame_stem_relpath(
     }
     try:
         rendered = template.format(**context)
-    except (KeyError, ValueError, IndexError) as exc:
+    except (KeyError, ValueError, IndexError, AttributeError) as exc:
         raise ValueError(f"Invalid export folder template {template!r}: {exc}") from exc
 
     segments = _sanitize_rel_segments(rendered)
@@ -258,6 +273,25 @@ def plan_export_paths(
     dest_root = destination_dir.resolve()
     view_ext = viewing_extension(profile.viewing_format)
     claimed_keys: set[str] = set()
+    # Cache existing filenames per destination directory (1 scandir per folder instead of 2*N SMB stat calls)
+    dir_existing_cache: dict[Path, set[str]] = {}
+
+    def _exists_on_disk(candidate: Path) -> bool:
+        parent = candidate.parent
+        names = dir_existing_cache.get(parent)
+        if names is None:
+            names = set()
+            try:
+                if parent.is_dir():
+                    with os.scandir(parent) as it:
+                        for entry in it:
+                            names.add(entry.name.casefold() if os.name == "nt" else entry.name)
+            except OSError:
+                pass
+            dir_existing_cache[parent] = names
+        key_name = candidate.name.casefold() if os.name == "nt" else candidate.name
+        return key_name in names
+
     planned: list[PlannedExportPaths] = []
 
     for rec in frame_records:
@@ -297,7 +331,7 @@ def plan_export_paths(
                 if key in claimed_keys:
                     collision = True
                     break
-                if not profile.overwrite and candidate.exists():
+                if not profile.overwrite and _exists_on_disk(candidate):
                     collision = True
                     break
 

@@ -1,6 +1,7 @@
 @echo off
 setlocal
 set "SCRIPT_DIR=%~dp0"
+cd /d "%SCRIPT_DIR%"
 set "SCANSIEVE_EXE=%SCRIPT_DIR%.venv\Scripts\scansieve.exe"
 set "PYTHON_EXE=%SCRIPT_DIR%.venv\Scripts\python.exe"
 

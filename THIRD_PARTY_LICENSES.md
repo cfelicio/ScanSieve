@@ -30,7 +30,7 @@ Nothing in this section is bundled in the repository or required in `--no-ai` mo
 | --- | --- | --- |
 | **llama.cpp (`llama-server`)** | MIT | https://github.com/ggml-org/llama.cpp (CUDA companion DLLs/libraries are subject to NVIDIA CUDA EULA redistribution terms where applicable) |
 | **Qwen2.5-VL-7B-Instruct (GGUF)** | Apache-2.0 | https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF |
-| **Qwen2.5-VL-3B-Instruct (GGUF)** | Qwen Research License | https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF — please review upstream license terms before commercial use |
+| **Qwen2.5-VL-3B-Instruct (GGUF)** | Qwen Research License | https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF (please review upstream license terms before commercial use) |
 | **Qwen3-VL-8B-Instruct (GGUF)** | Apache-2.0 | https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF |
 | **Qwen3-VL-30B-A3B-Instruct (GGUF)** | Apache-2.0 | https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF |
 
@@ -38,4 +38,4 @@ Nothing in this section is bundled in the repository or required in `--no-ai` mo
 
 | Component | License | Notes |
 | --- | --- | --- |
-| **ExifTool** | GPL-1.0-or-later OR Artistic-1.0-Perl | https://exiftool.org/ — auto-detected from `PATH` when installed; ScanSieve falls back to pure-Python TIFF/EXIF/XMP writing when absent |
+| **ExifTool** | GPL-1.0-or-later OR Artistic-1.0-Perl | https://exiftool.org/ (auto-detected from `PATH` when installed; ScanSieve falls back to pure-Python TIFF/EXIF/XMP writing when absent) |

@@ -991,3 +991,341 @@ def test_legacy_phase1_schema_migrates_cleanly(tmp_path: Path) -> None:
     new_job_id = repo.create_job("ai_download", total_items=100, message="migrated")
     assert repo.get_job(new_job_id) is not None
     assert len(repo.list_jobs()) == 2
+
+
+def test_tar_runtime_archive_preserves_valid_symlinks_and_rejects_traversal(tmp_path: Path) -> None:
+    """AUD-004: .tar.gz extraction preserves valid SONAME symlinks and rejects traversal links."""
+    import io
+    import tarfile
+    from scansieve.ai.runtime import extract_runtime_archive
+
+    # Valid archive with real .so + relative SONAME symlink
+    good_tar = tmp_path / "llama-linux.tar.gz"
+    with tarfile.open(good_tar, "w:gz") as tf:
+        payload = b"ELF_SHARED_LIB_BYTES"
+        info = tarfile.TarInfo("build/libllama.so.0.0.1")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+
+        link = tarfile.TarInfo("build/libllama.so.0")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "libllama.so.0.0.1"
+        tf.addfile(link)
+
+    bin_dir = tmp_path / "bin"
+    extract_runtime_archive(good_tar, bin_dir=bin_dir, staging_root=tmp_path / "stage")
+    assert (bin_dir / "libllama.so.0.0.1").is_file()
+    soname_path = bin_dir / "libllama.so.0"
+    assert soname_path.exists()
+    assert soname_path.read_bytes() == b"ELF_SHARED_LIB_BYTES"
+
+    # Malicious archive with path-traversal symlink -> must raise RuntimeError
+    bad_tar = tmp_path / "evil.tar.gz"
+    with tarfile.open(bad_tar, "w:gz") as tf:
+        evil = tarfile.TarInfo("build/evil.so")
+        evil.type = tarfile.SYMTYPE
+        evil.linkname = "../../etc/passwd"
+        tf.addfile(evil)
+
+    with pytest.raises(RuntimeError, match="Unsafe tar link target"):
+        extract_runtime_archive(bad_tar, bin_dir=tmp_path / "bin2", staging_root=tmp_path / "stage2")
+
+
+def test_watchdog_respects_in_flight_requests_and_unregisters_atexit(tmp_path: Path) -> None:
+    """AUD-010: Idle watchdog must not kill llama-server while track_request() is active."""
+    import subprocess
+    import sys
+    import time
+    from scansieve.ai.runtime import LlamaServerManager
+
+    paths = get_app_paths(tmp_path / "data")
+    paths.ensure_dirs()
+    mgr = LlamaServerManager(paths, idle_timeout_s=0.35, startup_timeout_s=5.0)
+
+    # Start a harmless sleeping child process directly to test watchdog + stop()
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    with mgr._lock:
+        mgr._proc = proc
+        mgr._port = 19999
+        mgr._last_used = time.monotonic()
+        mgr._register_lifecycle_hooks()
+    mgr._start_watchdog()
+
+    try:
+        with mgr.track_request():
+            time.sleep(0.65)
+            assert mgr.is_running, "Watchdog killed server mid-inference!"
+
+        # After exiting track_request(), idle timeout should stop the server cleanly
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline and mgr.is_running:
+            time.sleep(0.05)
+        assert not mgr.is_running
+        assert mgr._atexit_registered is False
+    finally:
+        mgr.stop()
+
+
+def test_external_ai_url_validation_bounded_reads_and_masked_api_key(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AUD-016: Reject file:// URLs, cap VLM response reads, and mask external_api_key."""
+    from scansieve.ai.analyzer import MAX_VLM_RESPONSE_BYTES, _post_chat_completion
+    from scansieve.ai.runtime import (
+        AiRuntimeSettings,
+        VisionEndpointConfig,
+        get_runtime_status,
+        load_ai_settings,
+        save_ai_settings,
+    )
+
+    with pytest.raises(ValueError, match="http:// and https://"):
+        AiRuntimeSettings(mode="external", external_base_url="file:///etc/passwd")
+
+    bad_ep = VisionEndpointConfig(base_url="file:///etc/passwd", model_name="m")
+    with pytest.raises(ValueError, match="http:// and https://"):
+        _post_chat_completion(
+            bad_ep,
+            system_prompt="s",
+            user_text="u",
+            image_b64="AAAA",
+            schema_name="t",
+            json_schema={},
+        )
+
+    # Oversized response read must fail cleanly
+    class _HugeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self, n: int = -1) -> bytes:
+            return b"x" * (MAX_VLM_RESPONSE_BYTES + 1 if n < 0 else n)
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _HugeResp())
+    ok_ep = VisionEndpointConfig(base_url="http://127.0.0.1:9999/v1", model_name="m")
+    with pytest.raises(RuntimeError, match="exceeded maximum allowed size"):
+        _post_chat_completion(
+            ok_ep,
+            system_prompt="s",
+            user_text="u",
+            image_b64="AAAA",
+            schema_name="t",
+            json_schema={},
+        )
+
+    # API key masking & preservation on unrelated settings update
+    paths = get_app_paths(tmp_path / "data")
+    paths.ensure_dirs()
+    repo = CatalogRepository(paths.db_path)
+    save_ai_settings(
+        repo,
+        AiRuntimeSettings(
+            mode="external",
+            external_base_url="https://api.example.com/v1",
+            external_api_key="sk-super-secret",
+        ),
+    )
+    status_payload = get_runtime_status(paths, repo)
+    assert "external_api_key" not in status_payload["settings"]
+    assert status_payload["settings"]["has_external_api_key"] is True
+
+    # Simulate POST /api/ai/settings via ApiRouter omitting external_api_key
+    from scansieve.web.cache import ProxyMemoryCache
+    from scansieve.web.jobs import BackgroundJobRunner
+    from scansieve.web.routes.api import ApiRouter
+
+    runner = BackgroundJobRunner(paths, repo, no_ai=False)
+    try:
+        router = ApiRouter(
+            paths=paths,
+            repo=repo,
+            proxy_cache=ProxyMemoryCache(max_entries=2),
+            job_runner=runner,
+            no_ai=False,
+        )
+        resp = router.dispatch(
+            "POST",
+            "/api/ai/settings",
+            "",
+            json.dumps({"confidence_threshold": 0.9}).encode("utf-8"),
+        )
+        assert resp.status == 200
+        body = json.loads(resp.body.decode("utf-8"))
+        assert "external_api_key" not in body["settings"]
+        assert body["settings"]["has_external_api_key"] is True
+        assert load_ai_settings(repo).external_api_key == "sk-super-secret"
+    finally:
+        runner.shutdown()
+
+
+def test_quartz_date_equal_month_day_3digit_year_and_manual_preservation(tmp_path: Path) -> None:
+    """AUD-017: MM==DD unambiguous, 3-digit year rejected, manual dates preserved, roll_propagated source."""
+    from scansieve.ai.analyzer import (
+        _resolve_single_frame_date,
+        disambiguate_roll_dates,
+        expand_two_digit_year,
+    )
+
+    # 1. MM == DD ('98 07 07 and 07 07 '98) must NOT be falsely flagged ambiguous
+    iso1, ambig1, _ = _resolve_single_frame_date(
+        has_date_stamp=True,
+        raw_date_text="07 07 '98",
+        parsed_year=1998,
+        parsed_month=7,
+        parsed_day=7,
+        model_ambiguous=False,
+    )
+    assert iso1 == "1998-07-07"
+    assert ambig1 is False
+
+    # 2. 3-digit OCR year typo must return None
+    assert expand_two_digit_year(198) is None
+    assert expand_two_digit_year(98) == 1998
+    assert expand_two_digit_year(4) == 2004
+
+    # 3 & 4. Roll disambiguation sets date_source='roll_propagated' and never clobbers manual dates
+    paths = get_app_paths(tmp_path / "data")
+    paths.ensure_dirs()
+    repo = CatalogRepository(paths.db_path)
+    root_id = repo.upsert_root(tmp_path / "scans")
+
+    def _add(rel: str, **vlm_kwargs) -> int:
+        from scansieve.db.repository import SourceIngestPayload
+
+        repo.upsert_source_and_ensure_frame(
+            SourceIngestPayload(
+                root_id=root_id,
+                rel_path=rel,
+                abs_path_norm=str(tmp_path / "scans" / rel),
+                file_size=10,
+                mtime_ns=1,
+                sha256_head=rel,
+                status="active",
+            )
+        )
+        items, _ = repo.list_frames(per_page=50)
+        fid = items[-1]["id"]
+        repo.apply_vlm_frame_result(fid, **vlm_kwargs)
+        return fid
+
+    _add(
+        "roll/01_unambig.tif",
+        rotation_deg=0,
+        rotation_confidence=0.95,
+        date_raw_text="07 24 '98",
+        date_iso="1998-07-24",
+        date_source="vlm",
+        date_ambiguous=False,
+        date_confidence=0.95,
+        needs_review=False,
+        review_reasons=[],
+        vlm_notes=None,
+    )
+    ambig_fid = _add(
+        "roll/02_ambig.tif",
+        rotation_deg=0,
+        rotation_confidence=0.95,
+        date_raw_text="07 04 '98",
+        date_iso="1998-04-07",
+        date_source="vlm",
+        date_ambiguous=True,
+        date_confidence=0.92,
+        needs_review=True,
+        review_reasons=["ambiguous_date"],
+        vlm_notes=None,
+    )
+    manual_fid = _add(
+        "roll/03_manual.tif",
+        rotation_deg=0,
+        rotation_confidence=0.95,
+        date_raw_text=None,
+        date_iso="2005-01-01",  # >12 months away, but manually set by user
+        date_source="manual",
+        date_ambiguous=False,
+        date_confidence=1.0,
+        needs_review=False,
+        review_reasons=[],
+        vlm_notes=None,
+    )
+
+    resolved = disambiguate_roll_dates(repo, {(root_id, "roll")}, confidence_threshold=0.80)
+    assert resolved == 1
+
+    ambig_after = repo.get_frame_detail(ambig_fid)
+    assert ambig_after is not None
+    assert ambig_after["date_iso"] == "1998-07-04"
+    assert ambig_after["date_source"] == "roll_propagated"
+    assert ambig_after["date_ambiguous"] is False
+
+    manual_after = repo.get_frame_detail(manual_fid)
+    assert manual_after is not None
+    assert manual_after["date_iso"] == "2005-01-01"
+    assert manual_after["date_source"] == "manual"
+    assert manual_after["needs_review"] is False
+
+
+def test_vlm_batch_all_failed_marks_job_failed_with_error(tmp_path: Path, monkeypatch) -> None:
+    """AUD-011: 100%-failed VLM batch must finish with status='failed' and error details."""
+    from scansieve.ai.analyzer import analyze_catalog_vlm
+    from scansieve.db.scanner import scan_root
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    tifffile.imwrite(
+        scans_dir / "f1.tif",
+        np.full((120, 160, 3), 30000, dtype=np.uint16),
+        photometric="rgb",
+        metadata=None,
+    )
+    paths = get_app_paths(tmp_path / "data")
+    scan_root(scans_dir, paths=paths, workers=1)
+
+    monkeypatch.setattr(
+        "scansieve.ai.analyzer.analyze_single_frame",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("mock endpoint 503")),
+    )
+    summary = analyze_catalog_vlm(
+        paths=paths,
+        endpoint_url="http://127.0.0.1:19998/v1",
+        model_name="mock",
+    )
+    assert summary.analyzed == 0
+    assert summary.errors == 1
+    repo = CatalogRepository(paths.db_path)
+    job = repo.list_jobs(limit=1)[0]
+    assert job["status"] == "failed"
+    assert "mock endpoint 503" in (job["message"] or "")
+
+
+def test_vlm_response_models_normalize_percentage_confidence() -> None:
+    """VLM models returning 0-100 confidence (e.g. 100 or '95%') must normalize to [0.0, 1.0]."""
+    from scansieve.ai.analyzer import CornerDateResponse, OrientationGridResponse, VlmFrameResponse
+
+    grid = OrientationGridResponse.model_validate({"upright_panel": " b ", "confidence": 100})
+    assert grid.upright_panel == "B"
+    assert grid.confidence == 1.0
+
+    grid_pct = OrientationGridResponse.model_validate({"upright_panel": "A", "confidence": "92%"})
+    assert abs(grid_pct.confidence - 0.92) < 1e-6
+
+    frame = VlmFrameResponse.model_validate(
+        {
+            "rotation_deg": "90",
+            "rotation_confidence": 95,
+            "has_date_stamp": False,
+            "stamp_corner": "",
+            "date_confidence": 85,
+        }
+    )
+    assert frame.rotation_deg == 90
+    assert abs(frame.rotation_confidence - 0.95) < 1e-6
+    assert abs(frame.date_confidence - 0.85) < 1e-6
+    assert frame.stamp_corner is None
+
+    corner = CornerDateResponse.model_validate({"has_date_stamp": True, "date_confidence": 100})
+    assert corner.date_confidence == 1.0
+
+

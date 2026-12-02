@@ -4,8 +4,8 @@
 
 async function requestJson(url, options = {}) {
   const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const text = await res.text();
   let data = null;
@@ -56,6 +56,10 @@ export function addRoot(path, label = null, autoAnalyze = true) {
 
 export function rescanRoot(rootId) {
   return requestJson(`/api/roots/${rootId}/rescan`, { method: "POST", body: "{}" });
+}
+
+export function deleteRoot(rootId) {
+  return requestJson(`/api/roots/${rootId}`, { method: "DELETE" });
 }
 
 export function triggerAnalyzeGeometry(recompute = false, forceSplit = false) {

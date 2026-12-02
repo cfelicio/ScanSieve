@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from scansieve.imaging.detect import detect_image_state
 from scansieve.imaging.geometry import analyze_image_geometry
 from scansieve.imaging.loader import load_full_image
 from scansieve.imaging.pipeline import FrameRecipe
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +97,17 @@ def _analyze_source_worker(task: _GeometryTask) -> _GeometryWorkerResult:
         )
 
 
+def _format_eta(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins}m {rem:02d}s"
+    hours, rem_m = divmod(mins, 60)
+    return f"{hours}h {rem_m:02d}m"
+
+
 def analyze_catalog_geometry(
     *,
     paths: AppPaths | None = None,
@@ -142,15 +156,7 @@ def analyze_catalog_geometry(
         )
 
     worker_count = workers if workers is not None and workers >= 1 else default_worker_count()
-    results: list[_GeometryWorkerResult] = []
-    if tasks:
-        if len(tasks) > 1 and worker_count > 1:
-            actual_workers = min(worker_count, len(tasks))
-            with ProcessPoolExecutor(max_workers=actual_workers) as pool:
-                results = list(pool.map(_analyze_source_worker, tasks))
-        else:
-            results = [_analyze_source_worker(t) for t in tasks]
-
+    path_by_id = {int(row["id"]): str(row["abs_path_norm"]) for row in rows}
     analyzed = 0
     multiframe_sources = 0
     total_frames_written = 0
@@ -158,27 +164,81 @@ def analyze_catalog_geometry(
     uninverted_frames = 0
     needs_review_frames = 0
     errors = 0
+    error_samples: list[str] = []
 
-    for res in results:
-        if res.error_message is not None:
-            errors += 1
-            continue
-        repo.apply_geometry_analysis(
-            res.source_file_id,
-            is_multiframe=res.is_multiframe,
-            frames=res.frames,
+    try:
+        if tasks:
+            total_tasks = len(tasks)
+            geom_t0 = time.monotonic()
+            last_ui_update = 0.0
+            processed = 0
+
+            def _record_geom(res: _GeometryWorkerResult) -> None:
+                nonlocal analyzed, multiframe_sources, total_frames_written
+                nonlocal bw_frames, uninverted_frames, needs_review_frames
+                nonlocal errors, processed, last_ui_update
+                processed += 1
+                src_label = path_by_id.get(res.source_file_id, f"source#{res.source_file_id}")
+                if res.error_message is not None:
+                    errors += 1
+                    err_entry = f"{src_label}: {res.error_message}"
+                    logger.warning("Geometry analysis failed for %s", err_entry)
+                    if len(error_samples) < 5:
+                        error_samples.append(err_entry)
+                else:
+                    repo.apply_geometry_analysis(
+                        res.source_file_id,
+                        is_multiframe=res.is_multiframe,
+                        frames=res.frames,
+                    )
+                    analyzed += 1
+                    if res.is_multiframe:
+                        multiframe_sources += 1
+                    total_frames_written += len(res.frames)
+                    for fr in res.frames:
+                        if fr.is_bw:
+                            bw_frames += 1
+                        if fr.is_uninverted_neg:
+                            uninverted_frames += 1
+                        if fr.needs_review:
+                            needs_review_frames += 1
+
+                now_m = time.monotonic()
+                if processed == total_tasks or (now_m - last_ui_update) >= 0.4:
+                    last_ui_update = now_m
+                    elapsed = max(0.001, now_m - geom_t0)
+                    rate = processed / elapsed
+                    remaining = max(0, total_tasks - processed)
+                    eta_str = _format_eta(remaining / rate) if rate > 0 else "-"
+                    short_name = Path(src_label).name
+                    repo.update_job(
+                        job_id,
+                        completed_items=analyzed,
+                        failed_items=errors,
+                        message=(
+                            f"Analyzing geometry {processed}/{total_tasks} "
+                            f"({rate:.1f}/s, ETA ~{eta_str}) - {short_name}"
+                        ),
+                    )
+
+            if total_tasks > 1 and worker_count > 1:
+                actual_workers = min(worker_count, total_tasks)
+                with ProcessPoolExecutor(max_workers=actual_workers) as pool:
+                    futures = [pool.submit(_analyze_source_worker, t) for t in tasks]
+                    for fut in as_completed(futures):
+                        _record_geom(fut.result())
+            else:
+                for t in tasks:
+                    _record_geom(_analyze_source_worker(t))
+    except BaseException as exc:
+        repo.finish_job(
+            job_id,
+            status="failed",
+            completed_items=analyzed,
+            failed_items=max(errors, 1),
+            message=f"Geometry analysis aborted: {type(exc).__name__}: {exc}",
         )
-        analyzed += 1
-        if res.is_multiframe:
-            multiframe_sources += 1
-        total_frames_written += len(res.frames)
-        for fr in res.frames:
-            if fr.is_bw:
-                bw_frames += 1
-            if fr.is_uninverted_neg:
-                uninverted_frames += 1
-            if fr.needs_review:
-                needs_review_frames += 1
+        raise
 
     if not rows:
         done_msg = (
@@ -187,14 +247,18 @@ def analyze_catalog_geometry(
             else "No active source files to analyze"
         )
     else:
+        err_suffix = f", {errors} error(s)" if errors > 0 else ""
+        if error_samples:
+            err_suffix += f": {error_samples[0]}"
         done_msg = (
             f"Analyzed {analyzed} sources -> {total_frames_written} frames "
-            f"({multiframe_sources} multi-frame, {bw_frames} B&W, {uninverted_frames} uninverted)"
+            f"({multiframe_sources} multi-frame, {bw_frames} B&W, {uninverted_frames} uninverted{err_suffix})"
         )
 
+    job_status = "failed" if (len(rows) > 0 and analyzed == 0 and errors > 0) else "completed"
     repo.finish_job(
         job_id,
-        status="completed",
+        status=job_status,
         completed_items=analyzed,
         failed_items=errors,
         message=done_msg,

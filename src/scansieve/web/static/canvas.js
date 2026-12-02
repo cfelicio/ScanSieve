@@ -66,6 +66,11 @@ export class ReviewCanvasController {
   }
 
   async _fetchBitmap(url, abortKey) {
+    if (!this._fetchSeq) {
+      this._fetchSeq = {};
+    }
+    const seq = (this._fetchSeq[abortKey] || 0) + 1;
+    this._fetchSeq[abortKey] = seq;
     if (this[abortKey]) {
       this[abortKey].abort();
     }
@@ -76,15 +81,29 @@ export class ReviewCanvasController {
       throw new Error(`Image fetch failed (${res.status})`);
     }
     const blob = await res.blob();
-    return createImageBitmap(blob);
+    if (ctrl.signal.aborted || this._fetchSeq[abortKey] !== seq) {
+      return null;
+    }
+    const bmp = await createImageBitmap(blob);
+    if (ctrl.signal.aborted || this._fetchSeq[abortKey] !== seq) {
+      if (bmp && bmp.close) bmp.close();
+      return null;
+    }
+    return bmp;
   }
 
   async loadCompareImages(beforeUrl, afterUrl) {
+    const reqSeq = (this._compareSeq = (this._compareSeq || 0) + 1);
     try {
       const [bBmp, aBmp] = await Promise.all([
         this._fetchBitmap(beforeUrl, "_beforeAbort"),
         this._fetchBitmap(afterUrl, "_afterAbort"),
       ]);
+      if (reqSeq !== this._compareSeq || !bBmp || !aBmp) {
+        if (bBmp && bBmp.close) bBmp.close();
+        if (aBmp && aBmp.close) aBmp.close();
+        return;
+      }
       if (this.beforeBitmap && this.beforeBitmap.close) this.beforeBitmap.close();
       if (this.afterBitmap && this.afterBitmap.close) this.afterBitmap.close();
       this.beforeBitmap = bBmp;
@@ -100,6 +119,7 @@ export class ReviewCanvasController {
   async updateAfterImage(afterUrl) {
     try {
       const aBmp = await this._fetchBitmap(afterUrl, "_afterAbort");
+      if (!aBmp) return;
       if (this.afterBitmap && this.afterBitmap.close) this.afterBitmap.close();
       this.afterBitmap = aBmp;
       this.draw();
@@ -113,6 +133,7 @@ export class ReviewCanvasController {
   async loadSourceImage(url) {
     try {
       const sBmp = await this._fetchBitmap(url, "_sourceAbort");
+      if (!sBmp) return;
       if (this.sourceBitmap && this.sourceBitmap.close) this.sourceBitmap.close();
       this.sourceBitmap = sBmp;
       this.draw();
