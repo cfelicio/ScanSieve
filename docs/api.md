@@ -102,7 +102,7 @@ Triggers a background VLM orientation & quartz date OCR job across unanalyzed fr
 Returns detected hardware capabilities (`cuda`, `vulkan`, `metal`, `cpu`), installed runtime/model paths, persisted AI settings (with `has_external_api_key: bool` instead of the raw API key), manifest options, `unanalyzed_count`, and live `llama-server` status.
 
 #### `POST /api/ai/settings`
-Validates and persists AI runtime configuration (`mode`: `managed|external|disabled`, `backend`, `model_profile`, `external_base_url` strictly `http://`/`https://`, `external_model`, `external_api_key` preserved when omitted, `confidence_threshold`, `corner_zoom`).
+Validates and persists AI runtime configuration (`mode`: `managed|external|disabled`, `backend`, `model_profile`, `external_base_url` strictly `http://`/`https://`, `external_model`, `external_api_key` preserved when omitted, `confidence_threshold`, `corner_zoom`, `date_format`: `auto|YY_MM_DD|MM_DD_YY|DD_MM_YY`).
 
 #### `GET /api/crop/settings` & `POST /api/crop/settings`
 Reads or persists the default Inspector crop aspect ratio mode (`{"aspect_mode": "keep|free|3:2|4:3|..."}`).

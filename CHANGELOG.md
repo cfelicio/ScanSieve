@@ -2,6 +2,19 @@
 
 All notable changes to **ScanSieve** are documented in this file.
 
+## [0.1.3] - 2026-12-02
+
+### Added
+- **Configurable Quartz Date Format Setting:** Added a `Quartz Date Format` selector (`auto`, `YY_MM_DD`, `MM_DD_YY`, `DD_MM_YY`) to `AiRuntimeSettings`, `POST /api/ai/settings`, and the **Settings -> AI Runtime** modal so users can hint expected date order to the VLM and resolve matching stamps directly.
+- **Cross-Page Inspector Navigation:** Navigating past the first or last frame of a page in the Inspector (arrow keys, Previous/Next buttons, or Approve & Advance) now seamlessly loads the adjacent catalog page and displays a global frame counter (e.g., `101 / 4683`).
+- **Ambiguous Skew Review Flagging:** Conflicting border tilt signals and noticeable single-edge tilts (`>= 1.2°`) now flag `needs_review` (`ambiguous_skew`) instead of silently twisting straight scans.
+- **Web UI Favicon:** Added an inline 35mm film-frame SVG favicon to the browser tab.
+
+### Fixed
+- **Border-Only Deskew & Residual Edge-Sliver Trimming:** Tightened `_estimate_edge_line_deskew_deg()` to scan only narrow bands around detected outer border edges, respect `0.0°` straight borders over angled interior scene lines (such as fences or walls), cap edge-line fallback tilt at `2.5°`, trim narrow residual bright paper/scanner-lip slivers inside rough crops, and handle high-contrast non-dark flatbed borders (`>= 0.15` luminance) cleanly without breaking dark-sky protection.
+- **VLM Orientation Verification & Schema Resilience:** Enabled Stage 2 2x2 side-by-side upright verification on all non-blank frames to catch single-image upright-prior hallucinations; tuned Pass 1 vs. Grid disagreement handling so high-confidence (`>= 0.90`) 2x2 corrections apply cleanly while lower-confidence disagreements or `"unclear"` verdicts flag `low_rotation_confidence`; and added conservative defaults on VLM Pydantic response models so omitted fields no longer raise validation errors.
+- **Space-Padded Quartz Date Stamp OCR:** Updated Pass 1 and Corner Zoom prompts to recognize space-padded single-digit 1990s/2000s quartz stamps (e.g., `'01  7  8` -> `2001-07-08`) instead of misreading them as times or 2-part numbers.
+
 ## [0.1.2] - 2026-12-01
 
 ### Added

@@ -88,9 +88,9 @@ class VlmFrameResponse(BaseModel):
 
     orientation_cue: str | None = None
     scene_top_direction: Literal["up", "left", "down", "right", "unclear"] | None = None
-    rotation_deg: Literal[0, 90, 180, 270]
-    rotation_confidence: float = Field(ge=0.0, le=1.0)
-    has_date_stamp: bool
+    rotation_deg: Literal[0, 90, 180, 270] = 0
+    rotation_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    has_date_stamp: bool = False
     raw_date_text: str | None = None
     stamp_corner: Literal["bottom_right", "bottom_left", "top_right", "top_left"] | None = None
     parsed_year: int | None = None
@@ -137,7 +137,7 @@ _PANEL_TO_ROTATION_CW: dict[str, int] = {"A": 0, "B": 90, "C": 180, "D": 270}
 class CornerDateResponse(BaseModel):
     """Structured JSON output from the targeted high-res corner zoom date query."""
 
-    has_date_stamp: bool
+    has_date_stamp: bool = False
     raw_date_text: str | None = None
     parsed_year: int | None = None
     parsed_month: int | None = None
@@ -163,7 +163,7 @@ class OrientationGridResponse(BaseModel):
     """Structured JSON output from the 2x2 candidate rotation verification grid."""
 
     reason: str | None = None
-    upright_panel: Literal["A", "B", "C", "D", "unclear"]
+    upright_panel: Literal["A", "B", "C", "D", "unclear"] = "unclear"
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
 
     @field_validator("reason", mode="before")
@@ -336,7 +336,11 @@ _SYSTEM_PROMPT = (
     "  * \"unclear\" -> Abstract/top-down shot with no clear gravity direction (set low rotation_confidence < 0.6).\n\n"
     "STEP 2 - QUARTZ CAMERA DATE STAMP OCR:\n"
     "- Carefully inspect ALL FOUR corners of the photo for an imprinted camera date stamp "
-    "(typically orange/red/yellow 7-segment LED digits, or small white/amber dot-matrix characters like \"'98 07 14\", \"99 12 31\", \"07 14 '98\").\n"
+    "(typically orange/red/yellow 7-segment LED digits, or small white/amber dot-matrix characters like "
+    "\"'98 07 14\", \"'01 7 8\", \"99 12 31\", \"07 14 '98\").\n"
+    "- Many 1990s/2000s quartz backs print a leading apostrophe before the 2-digit year and use SPACES "
+    "instead of leading zeros for single-digit months/days (e.g. \"'01  7  8\" = 2001-07-08, NOT \"10:78\" or \"10/78\"). "
+    "Always preserve all 3 separate numeric fields in raw_date_text.\n"
     "- Note: on sideways/upside-down scans, the date stamp will also be rotated until made upright. Always report "
     "stamp_corner relative to the UPRIGHT photo (usually bottom_right, occasionally bottom_left/top_right/top_left).\n"
     "- If you see ANY faint or small numeric date stamp (even if partially hard to read), set has_date_stamp=true, "
@@ -348,10 +352,27 @@ _SYSTEM_PROMPT = (
 _CORNER_SYSTEM_PROMPT = (
     "You are reading a zoomed-in corner of an upright digitized film scan to verify an imprinted quartz camera date stamp "
     "(typically orange/red/yellow 7-segment LED digits). Return ONLY valid JSON.\n"
-    "- Transcribe exact digits into raw_date_text (e.g. \"'98 07 14\" or \"07 14 '98\").\n"
+    "- Transcribe exact digits into raw_date_text as 3 separate numbers (e.g. \"'98 07 14\", \"'01 7 8\", or \"07 14 '98\").\n"
+    "- Note that single-digit months/days are often space-padded without leading zeros (e.g. \"'01  7  8\" = 2001-07-08, "
+    "with the leading apostrophe marking the 2-digit year; do not misread it as a time or 2-part number).\n"
     "- Expand 2-digit years (>=70 -> 19xx, <70 -> 20xx).\n"
     "- Set date_ambiguous=true if month and day (or year) order is uncertain."
 )
+
+_DATE_FORMAT_HINTS: dict[str, str] = {
+    "YY_MM_DD": (
+        "User-configured quartz date order: YY MM DD (Year Month Day, e.g. \"'01 7 8\" = 2001-07-08). "
+        "Keep all 3 numeric fields separate in raw_date_text."
+    ),
+    "MM_DD_YY": (
+        "User-configured quartz date order: MM DD YY (Month Day Year, e.g. \"7 8 '01\" = 2001-07-08). "
+        "Keep all 3 numeric fields separate in raw_date_text."
+    ),
+    "DD_MM_YY": (
+        "User-configured quartz date order: DD MM YY (Day Month Year, e.g. \"8 7 '01\" = 2001-07-08). "
+        "Keep all 3 numeric fields separate in raw_date_text."
+    ),
+}
 
 
 def _load_frame_working_srgb(
@@ -705,6 +726,7 @@ def _resolve_single_frame_date(
     parsed_month: int | None,
     parsed_day: int | None,
     model_ambiguous: bool,
+    preferred_format: str = "auto",
 ) -> tuple[str | None, bool, str | None]:
     """Validate and resolve a single frame's date without roll context.
 
@@ -715,6 +737,9 @@ def _resolve_single_frame_date(
 
     candidates = infer_date_candidates(raw_date_text)
     if candidates:
+        if preferred_format != "auto" and preferred_format in candidates:
+            return candidates[preferred_format].isoformat(), False, preferred_format
+
         # Remove YY_DD_MM from unambiguous determination if model didn't flag it and YY_MM_DD is valid,
         # UNLESS both non-year tokens <= 12 and model flagged ambiguous.
         primary_keys = [k for k in candidates if k != "YY_DD_MM"]
@@ -769,6 +794,7 @@ def analyze_single_frame(
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     corner_zoom: bool = True,
     verify_orientation: bool = True,
+    date_format: str = "auto",
     supervisor: LlamaServerManager | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run Pass 1 (+ 2x2 upright orientation verification + optional corner zoom) VLM inference.
@@ -777,14 +803,18 @@ def analyze_single_frame(
     """
     pil_base = _load_frame_working_srgb(paths, row)
     b64_main = _encode_pil_jpeg_b64(pil_base, max_edge=VLM_MAX_EDGE, quality=92)
+    date_hint = _DATE_FORMAT_HINTS.get(date_format, "")
+    pass1_user_text = (
+        "Inspect this film scan frame. Determine the clockwise rotation (0, 90, 180, or 270) "
+        "needed to make it upright, and check for an imprinted quartz date stamp."
+    )
+    if date_hint:
+        pass1_user_text = f"{pass1_user_text}\n{date_hint}"
 
     raw_pass1 = _post_chat_completion(
         endpoint,
         system_prompt=_SYSTEM_PROMPT,
-        user_text=(
-            "Inspect this film scan frame. Determine the clockwise rotation (0, 90, 180, or 270) "
-            "needed to make it upright, and check for an imprinted quartz date stamp."
-        ),
+        user_text=pass1_user_text,
         image_b64=b64_main,
         schema_name="frame_vlm_analysis",
         json_schema=_FRAME_JSON_SCHEMA,
@@ -794,10 +824,13 @@ def analyze_single_frame(
 
     final_rot = int(pass1.rotation_deg)
     rot_conf = float(pass1.rotation_confidence)
+    rot_uncertain = pass1.scene_top_direction == "unclear"
     grid_note: str | None = None
 
-    # Stage 2: Side-by-side 2x2 upright verification whenever Pass 1 proposes a rotation or is unsure
-    if verify_orientation and not pass1.is_blank_or_corrupt and (final_rot != 0 or rot_conf < 0.92):
+    # Stage 2: Always run side-by-side 2x2 upright verification on non-blank frames
+    # so single-image VLM upright-prior hallucinations (confident 0° on sideways photos)
+    # are caught and Pass-1 vs Grid disagreements flag low_rotation_confidence.
+    if verify_orientation and not pass1.is_blank_or_corrupt:
         pil_grid = build_orientation_grid_image(pil_base)
         b64_grid = _encode_pil_jpeg_b64(pil_grid, max_edge=1120, quality=90)
         raw_grid = _post_chat_completion(
@@ -815,12 +848,21 @@ def analyze_single_frame(
         grid_resp = OrientationGridResponse.model_validate(raw_grid)
         if grid_resp.upright_panel in _PANEL_TO_ROTATION_CW:
             verified_rot = _PANEL_TO_ROTATION_CW[grid_resp.upright_panel]
+            grid_conf = float(grid_resp.confidence)
             if verified_rot == final_rot:
-                rot_conf = max(rot_conf, float(grid_resp.confidence))
+                rot_conf = max(rot_conf, grid_conf)
+                rot_uncertain = False
+                grid_note = f"grid={grid_resp.upright_panel}({final_rot}°)"
             else:
-                rot_conf = float(grid_resp.confidence)
+                # 2x2 side-by-side comparison is much stronger than single-image Pass 1;
+                # only flag disagreement when the grid itself is not strongly confident (< 0.90).
+                rot_uncertain = grid_conf < 0.90
+                rot_conf = grid_conf
                 final_rot = verified_rot
-            grid_note = f"grid={grid_resp.upright_panel}({final_rot}°)"
+                grid_note = f"grid={grid_resp.upright_panel}({final_rot}°, disagreed)"
+        else:
+            rot_uncertain = True
+            grid_note = "grid=unclear"
 
     used_zoom = False
     has_stamp = pass1.has_date_stamp
@@ -841,13 +883,16 @@ def analyze_single_frame(
             stamp_corner=corner,
         )
         b64_corner = _encode_pil_jpeg_b64(pil_corner, max_edge=768, quality=92)
+        corner_user_text = (
+            f"This is a full-resolution zoom of the {corner.replace('_', ' ')} corner after rotating upright. "
+            "Confirm whether a quartz date stamp is present and transcribe its exact digits."
+        )
+        if date_hint:
+            corner_user_text = f"{corner_user_text}\n{date_hint}"
         raw_pass2 = _post_chat_completion(
             endpoint,
             system_prompt=_CORNER_SYSTEM_PROMPT,
-            user_text=(
-                f"This is a full-resolution zoom of the {corner.replace('_', ' ')} corner after rotating upright. "
-                "Confirm whether a quartz date stamp is present and transcribe its exact digits."
-            ),
+            user_text=corner_user_text,
             image_b64=b64_corner,
             schema_name="corner_date_ocr",
             json_schema=_CORNER_JSON_SCHEMA,
@@ -876,6 +921,7 @@ def analyze_single_frame(
         parsed_month=parsed_m,
         parsed_day=parsed_d,
         model_ambiguous=model_ambig,
+        preferred_format=date_format,
     )
 
     date_source = "vlm" if (has_stamp and (date_iso is not None or raw_date is not None)) else "none"
@@ -890,7 +936,7 @@ def analyze_single_frame(
 
     kept_reasons = [str(r) for r in existing_reasons if r not in _VLM_MANAGED_REASONS]
     vlm_reasons: list[str] = []
-    if rot_conf < confidence_threshold:
+    if rot_conf < confidence_threshold or rot_uncertain:
         vlm_reasons.append(REVIEW_REASON_LOW_ROTATION)
     if date_ambig or (has_stamp and (date_iso is None or date_conf < confidence_threshold)):
         vlm_reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
@@ -1149,6 +1195,7 @@ def analyze_catalog_vlm(
     confidence_threshold: float | None = None,
     corner_zoom: bool | None = None,
     verify_orientation: bool = True,
+    date_format: str | None = None,
     job_id: int | None = None,
     supervisor: LlamaServerManager | None = None,
     stop_supervisor_on_finish: bool = True,
@@ -1166,6 +1213,7 @@ def analyze_catalog_vlm(
         float(confidence_threshold) if confidence_threshold is not None else settings.confidence_threshold
     )
     eff_corner_zoom = settings.corner_zoom if corner_zoom is None else bool(corner_zoom)
+    eff_date_format = str(date_format if date_format is not None else settings.date_format)
 
     rows = repo.list_frames_for_vlm(reanalyze=reanalyze)
     total = len(rows)
@@ -1255,6 +1303,7 @@ def analyze_catalog_vlm(
                     confidence_threshold=eff_threshold,
                     corner_zoom=eff_corner_zoom,
                     verify_orientation=verify_orientation,
+                    date_format=eff_date_format,
                     supervisor=managed_mgr,
                 )
                 if managed_mgr is not None:

@@ -1328,4 +1328,152 @@ def test_vlm_response_models_normalize_percentage_confidence() -> None:
     corner = CornerDateResponse.model_validate({"has_date_stamp": True, "date_confidence": 100})
     assert corner.date_confidence == 1.0
 
+    # Omitted required-looking fields fall back conservatively instead of raising ValidationError
+    partial_frame = VlmFrameResponse.model_validate({"orientation_cue": "Trees upright", "is_blank_or_corrupt": False})
+    assert partial_frame.rotation_deg == 0
+    assert partial_frame.rotation_confidence == 0.0
+    assert partial_frame.has_date_stamp is False
+    partial_grid = OrientationGridResponse.model_validate({"reason": "uncertain"})
+    assert partial_grid.upright_panel == "unclear"
+
+
+def test_vlm_orientation_disagreement_and_unclear_flag_low_rotation_confidence(tmp_path: Path) -> None:
+    """Grid disagreement with < 0.90 confidence or 'unclear' flags low_rotation_confidence; >= 0.90 grid wins cleanly."""
+    scans = tmp_path / "scans_uncertain"
+    _write_test_frame(scans / "01_disagree_shaky.tif", seed=51)
+    _write_test_frame(scans / "02_disagree_confident.tif", seed=52)
+    _write_test_frame(scans / "03_unclear.tif", seed=53)
+    paths = get_app_paths(tmp_path / "data_uncertain")
+    scan_root(scans, paths=paths, workers=1)
+    analyze_catalog_geometry(paths=paths, workers=1)
+
+    call_idx = {"n": 0}
+
+    def responder(_n: int, prompt_text: str, _img_size: tuple[int, int], _body: dict[str, Any]) -> dict[str, Any]:
+        if "Compare panels" in prompt_text:
+            if call_idx["n"] == 1:
+                # Disagrees with Pass 1 (90 -> 270) and grid confidence 0.85 (< 0.90) -> should flag review
+                return {"reason": "Panel D looks upright", "upright_panel": "D", "confidence": 0.85}
+            if call_idx["n"] == 2:
+                # Disagrees with Pass 1 (0 -> 90) but grid is strongly confident (0.96 >= 0.90) -> trust cleanly
+                return {"reason": "Panel B clearly upright", "upright_panel": "B", "confidence": 0.96}
+            return {"reason": "Ambiguous abstract scene", "upright_panel": "unclear", "confidence": 0.90}
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            return {
+                "scene_top_direction": "left",
+                "rotation_deg": 90,
+                "rotation_confidence": 0.95,
+                "has_date_stamp": False,
+                "date_confidence": 0.95,
+            }
+        if call_idx["n"] == 2:
+            return {
+                "scene_top_direction": "up",
+                "rotation_deg": 0,
+                "rotation_confidence": 0.95,
+                "has_date_stamp": False,
+                "date_confidence": 0.95,
+            }
+        return {
+            "scene_top_direction": "unclear",
+            "rotation_deg": 0,
+            "rotation_confidence": 0.95,
+            "has_date_stamp": False,
+            "date_confidence": 0.95,
+        }
+
+    with _mock_vlm_server(responder) as (port, _):
+        analyze_catalog_vlm(
+            paths=paths,
+            endpoint_url=f"http://127.0.0.1:{port}/v1",
+            model_name="mock-vlm",
+            confidence_threshold=0.80,
+            corner_zoom=False,
+        )
+
+    repo = CatalogRepository(paths.db_path)
+    items, _ = repo.list_frames(per_page=10)
+    by_name = {Path(it["rel_path"]).name: repo.get_frame_detail(it["id"]) for it in items}
+
+    shaky = by_name["01_disagree_shaky.tif"]
+    assert shaky is not None
+    assert shaky["rotation_deg"] == 270
+    assert shaky["needs_review"] is True
+    assert REVIEW_REASON_LOW_ROTATION in shaky["review_reasons"]
+
+    confident = by_name["02_disagree_confident.tif"]
+    assert confident is not None
+    assert confident["rotation_deg"] == 90
+    assert REVIEW_REASON_LOW_ROTATION not in confident["review_reasons"]
+
+    unc = by_name["03_unclear.tif"]
+    assert unc is not None
+    assert unc["needs_review"] is True
+    assert REVIEW_REASON_LOW_ROTATION in unc["review_reasons"]
+
+
+def test_preferred_date_format_resolves_space_padded_and_ambiguous_stamps() -> None:
+    """User-configured quartz date_format resolves space-padded and ambiguous stamps cleanly."""
+    from scansieve.ai.analyzer import _resolve_single_frame_date
+
+    # Default AiRuntimeSettings date_format is 'auto'
+    default_cfg = AiRuntimeSettings()
+    assert default_cfg.date_format == "auto"
+
+    # Space-padded single-digit YY MM DD stamp ('01 7 8 -> 2001-07-08)
+    iso, ambig, fmt = _resolve_single_frame_date(
+        has_date_stamp=True,
+        raw_date_text="'01  7  8",
+        parsed_year=2001,
+        parsed_month=7,
+        parsed_day=8,
+        model_ambiguous=True,
+        preferred_format="YY_MM_DD",
+    )
+    assert iso == "2001-07-08"
+    assert ambig is False
+    assert fmt == "YY_MM_DD"
+
+    # Ambiguous 07 04 '98 resolved directly when user picks DD_MM_YY or MM_DD_YY
+    iso_dmy, ambig_dmy, fmt_dmy = _resolve_single_frame_date(
+        has_date_stamp=True,
+        raw_date_text="07 04 '98",
+        parsed_year=1998,
+        parsed_month=7,
+        parsed_day=4,
+        model_ambiguous=True,
+        preferred_format="DD_MM_YY",
+    )
+    assert iso_dmy == "1998-04-07"
+    assert ambig_dmy is False
+    assert fmt_dmy == "DD_MM_YY"
+
+    iso_mdy, ambig_mdy, fmt_mdy = _resolve_single_frame_date(
+        has_date_stamp=True,
+        raw_date_text="07 04 '98",
+        parsed_year=1998,
+        parsed_month=7,
+        parsed_day=4,
+        model_ambiguous=True,
+        preferred_format="MM_DD_YY",
+    )
+    assert iso_mdy == "1998-07-04"
+    assert ambig_mdy is False
+    assert fmt_mdy == "MM_DD_YY"
+
+    # Auto mode keeps ambiguous stamps flagged as ambiguous
+    _, ambig_auto, _ = _resolve_single_frame_date(
+        has_date_stamp=True,
+        raw_date_text="07 04 '98",
+        parsed_year=1998,
+        parsed_month=7,
+        parsed_day=4,
+        model_ambiguous=True,
+        preferred_format="auto",
+    )
+    assert ambig_auto is True
+
+
+
 

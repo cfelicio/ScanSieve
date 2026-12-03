@@ -43,6 +43,7 @@ from scansieve.config import AppPaths, get_app_paths
 from scansieve.db.repository import CatalogRepository
 
 AI_SETTINGS_KEY = "ai_runtime"
+VALID_DATE_FORMATS = ("auto", "YY_MM_DD", "MM_DD_YY", "DD_MM_YY")
 _CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming chunks
 _USER_AGENT = "ScanSieve/0.1.0"
 
@@ -73,6 +74,7 @@ class AiRuntimeSettings(BaseModel):
     external_api_key: str = ""
     confidence_threshold: float = Field(default=0.80, ge=0.0, le=1.0)
     corner_zoom: bool = True
+    date_format: Literal["auto", "YY_MM_DD", "MM_DD_YY", "DD_MM_YY"] = "auto"
     gpu_layers: int = Field(default=99, ge=0, le=999)
     ctx_size: int = Field(default=4096, ge=1024, le=32768)
     parallel_slots: int = Field(default=1, ge=1, le=8)

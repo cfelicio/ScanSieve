@@ -89,7 +89,7 @@ function cacheElements() {
     "aiDownloadLabel", "aiDownloadPct", "aiDownloadFill", "aiDownloadMsg",
     "aiAnalyzeProgressWrap", "aiAnalyzeLabel", "aiAnalyzePct", "aiAnalyzeFill", "aiAnalyzeMsg",
     "aiExternalSection", "inpAiEndpointUrl", "inpAiExternalModel",
-    "inpAiThreshold", "chkAiCornerZoom", "chkAiReanalyze", "aiSettingsError",
+    "inpAiThreshold", "selAiDateFormat", "chkAiCornerZoom", "chkAiReanalyze", "aiSettingsError",
     "btnAiSaveSettings", "btnAiRunAnalysis",
     "setupWizardModal", "btnWizClose", "wizWarningBanner", "wizHardwareSummary",
     "wizInstallStatus", "wizSelBackend", "wizSelModelProfile",
@@ -493,9 +493,11 @@ async function openInspector(frameId) {
 
 function renderInspectorPanel(frame) {
   const idx = state.frames.findIndex((f) => f.id === frame.id);
-  el.inspectorCounter.textContent = idx >= 0 ? `${idx + 1} / ${state.frames.length}` : `#${frame.id}`;
-  el.btnPrevFrame.disabled = idx <= 0;
-  el.btnNextFrame.disabled = idx < 0 || idx >= state.frames.length - 1;
+  const globalIdx = idx >= 0 ? (state.page - 1) * state.perPage + idx + 1 : -1;
+  const globalTotal = state.total || state.frames.length;
+  el.inspectorCounter.textContent = globalIdx > 0 ? `${globalIdx} / ${globalTotal}` : `#${frame.id}`;
+  el.btnPrevFrame.disabled = idx < 0 || (idx <= 0 && state.page <= 1);
+  el.btnNextFrame.disabled = idx < 0 || (idx >= state.frames.length - 1 && state.page >= state.totalPages);
 
   el.inspectorFilename.textContent = frame.rel_path;
 
@@ -716,13 +718,47 @@ async function setActiveStatus(status, advance = false) {
   }
 }
 
-function navigateInspector(offset) {
-  if (!state.frames.length || state.activeFrameId === null) return;
+let isPagingInspector = false;
+
+async function navigateInspector(offset) {
+  if (isPagingInspector || !state.frames.length || state.activeFrameId === null) return;
   const idx = state.frames.findIndex((f) => f.id === state.activeFrameId);
   if (idx < 0) return;
   const nextIdx = idx + offset;
   if (nextIdx >= 0 && nextIdx < state.frames.length) {
     openInspector(state.frames[nextIdx].id);
+    return;
+  }
+  if (nextIdx >= state.frames.length && state.page < state.totalPages) {
+    isPagingInspector = true;
+    try {
+      state.page += 1;
+      await refreshFrames();
+      if (state.frames.length > 0) {
+        openInspector(state.frames[0].id);
+      }
+    } catch (err) {
+      state.page = Math.max(1, state.page - 1);
+      showToast(`Failed loading next page: ${err.message}`);
+    } finally {
+      isPagingInspector = false;
+    }
+    return;
+  }
+  if (nextIdx < 0 && state.page > 1) {
+    isPagingInspector = true;
+    try {
+      state.page -= 1;
+      await refreshFrames();
+      if (state.frames.length > 0) {
+        openInspector(state.frames[state.frames.length - 1].id);
+      }
+    } catch (err) {
+      state.page = Math.min(state.totalPages, state.page + 1);
+      showToast(`Failed loading previous page: ${err.message}`);
+    } finally {
+      isPagingInspector = false;
+    }
   }
 }
 
@@ -1195,6 +1231,7 @@ async function refreshAiStatus() {
     el.inpAiEndpointUrl.value = cfg.external_base_url || "";
     el.inpAiExternalModel.value = cfg.external_model || "";
     el.inpAiThreshold.value = String(cfg.confidence_threshold ?? 0.80);
+    el.selAiDateFormat.value = cfg.date_format || "auto";
     el.chkAiCornerZoom.checked = cfg.corner_zoom !== false;
 
     const unanalyzed = st.unanalyzed_count ?? 0;
@@ -1226,6 +1263,7 @@ function readAiSettingsPayload() {
     external_base_url: el.inpAiEndpointUrl.value.trim(),
     external_model: el.inpAiExternalModel.value.trim(),
     confidence_threshold: Math.max(0, Math.min(1, parseFloat(el.inpAiThreshold.value) || 0.80)),
+    date_format: el.selAiDateFormat.value || "auto",
     corner_zoom: el.chkAiCornerZoom.checked,
   };
 }

@@ -16,6 +16,7 @@ DEFAULT_INSET_PCT = 0.013
 DEFAULT_MAX_DESKEW_DEG = 5.0
 DARK_FRAME_MAX_TRIM = 0.16
 LOW_CROP_CONFIDENCE_REASON = "low_crop_confidence"
+AMBIGUOUS_SKEW_REASON = "ambiguous_skew"
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,6 +324,201 @@ def _estimate_deskew_deg(
     return round(float(np.clip(best_angle, -max_deskew_deg, max_deskew_deg)), 3)
 
 
+def _estimate_edge_line_deskew_deg(
+    lum: np.ndarray,
+    *,
+    border_box: tuple[int, int, int, int],
+    detected_edges: tuple[bool, bool, bool, bool],
+    max_deskew_deg: float,
+) -> tuple[float, bool]:
+    """Estimate subtle border tilt strictly along detected outer border boundaries.
+
+    Returns ``(deskew_deg, skew_ambiguous)``. Scans only narrow bands around edges
+    where a scanner/film border was actually detected so angled interior scene lines
+    (fences, walls, furniture) never twist an already-straight scan.
+    """
+    max_edge_deg = min(max_deskew_deg, 2.5)
+    if max_edge_deg <= 0.0 or not any(detected_edges):
+        return 0.0, False
+    h, w = lum.shape
+    if h < 48 or w < 48:
+        return 0.0, False
+
+    x0, y0, x1, y1 = border_box
+    has_left, has_top, has_right, has_bot = detected_edges
+
+    # Narrow band centered on each detected border boundary (never deep into interior scene)
+    pad_y = max(12, min(28, int(h * 0.038)))
+    pad_x = max(12, min(28, int(w * 0.038)))
+    gray_u8 = np.clip(lum * 255.0, 0.0, 255.0).astype(np.uint8)
+    edges = cv2.Canny(gray_u8, 45, 130)
+
+    all_lines: list[tuple[float, float, str]] = []  # (angle_deg, length, edge_name)
+
+    def _collect_band(roi: np.ndarray, *, horizontal: bool, edge_name: str) -> None:
+        if roi.size == 0 or roi.shape[0] < 4 or roi.shape[1] < 4:
+            return
+        min_len = int((w if horizontal else h) * 0.45)
+        if min_len < 24:
+            return
+        lines = cv2.HoughLinesP(
+            roi,
+            rho=1.0,
+            theta=np.pi / 720.0,  # 0.25-degree angular resolution
+            threshold=max(24, min_len // 2),
+            minLineLength=min_len,
+            maxLineGap=max(6, min_len // 12),
+        )
+        if lines is None:
+            return
+        for row in lines.reshape(-1, 4):
+            lx1, ly1, lx2, ly2 = (int(v) for v in row)
+            dx = float(lx2 - lx1)
+            dy = float(ly2 - ly1)
+            length = float(np.hypot(dx, dy))
+            if length < min_len:
+                continue
+            if horizontal:
+                if abs(dx) < 1e-3:
+                    continue
+                # cv2.getRotationMatrix2D(+angle) rotates CCW in image coords,
+                # so a line sloping down-right (dy > 0, dx > 0) needs +angle CCW to level it.
+                angle = float(np.degrees(np.arctan2(dy, dx)))
+                if angle > 90.0:
+                    angle -= 180.0
+                elif angle < -90.0:
+                    angle += 180.0
+            else:
+                if abs(dy) < 1e-3:
+                    continue
+                # For a vertical line sloping right-down (dx > 0, dy > 0), rotating CCW
+                # by -arctan2(dx, dy) aligns it vertically.
+                angle = -float(np.degrees(np.arctan2(dx, dy)))
+                if angle > 90.0:
+                    angle -= 180.0
+                elif angle < -90.0:
+                    angle += 180.0
+            if abs(angle) <= max_edge_deg:
+                all_lines.append((angle, length, edge_name))
+
+    if has_top:
+        _collect_band(edges[max(0, y0 - pad_y) : min(h, y0 + pad_y), :], horizontal=True, edge_name="top")
+    if has_bot:
+        _collect_band(edges[max(0, y1 - pad_y) : min(h, y1 + pad_y), :], horizontal=True, edge_name="bot")
+    if has_left:
+        _collect_band(edges[:, max(0, x0 - pad_x) : min(w, x0 + pad_x)], horizontal=False, edge_name="left")
+    if has_right:
+        _collect_band(edges[:, max(0, x1 - pad_x) : min(w, x1 + pad_x)], horizontal=False, edge_name="right")
+
+    if not all_lines:
+        return 0.0, False
+
+    straight_lines = [item for item in all_lines if abs(item[0]) < 0.15]
+    tilted_lines = [item for item in all_lines if abs(item[0]) >= 0.15]
+    if not tilted_lines:
+        return 0.0, False
+
+    tilted_lines.sort(key=lambda item: item[1], reverse=True)
+    anchor_angle, anchor_len, _ = tilted_lines[0]
+    cluster = [item for item in tilted_lines if abs(item[0] - anchor_angle) <= 0.6]
+    total_w = sum(item[1] for item in cluster)
+    if total_w <= 0.0:
+        return 0.0, False
+
+    weighted_angle = sum(item[0] * item[1] for item in cluster) / total_w
+    if abs(weighted_angle) < 0.15:
+        return 0.0, False
+
+    cluster_edges = {item[2] for item in cluster}
+
+    # If a strong straight (0 deg) border line exists alongside a steep (> 1.2 deg) tilted line,
+    # the straight line is the true film border and the tilted line is interior perspective/noise.
+    if straight_lines:
+        straight_max_len = max(item[1] for item in straight_lines)
+        if straight_max_len >= anchor_len * 0.90 and abs(weighted_angle) > 1.2:
+            return 0.0, False
+
+    # Flag conflicting strong border tilt signals across edges rather than blindly twisting.
+    conflicting = [
+        item
+        for item in tilted_lines
+        if abs(item[0] - weighted_angle) > 0.8 and item[1] >= anchor_len * 0.60
+    ]
+    if conflicting:
+        return 0.0, True
+
+    # Single-edge noticeable tilt (>= 1.2 deg) is plausible but warrants human review.
+    skew_ambiguous = len(cluster_edges) == 1 and abs(weighted_angle) >= 1.2
+    clamped = round(float(np.clip(weighted_angle, -max_edge_deg, max_edge_deg)), 3)
+    return clamped, skew_ambiguous
+
+
+def _trim_residual_edge_slivers(
+    lum: np.ndarray,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+) -> tuple[int, int, int, int, tuple[bool, bool, bool, bool]]:
+    """Trim narrow (<= 3.5%) residual bright paper/lip slivers immediately inside a rough crop."""
+    crop_h = y1 - y0
+    crop_w = x1 - x0
+    if crop_h < 40 or crop_w < 40:
+        return x0, y0, x1, y1, (False, False, False, False)
+
+    max_x_trim = max(2, int(crop_w * 0.035))
+    max_y_trim = max(2, int(crop_h * 0.035))
+
+    def _trim_side(max_trim: int, get_line: callable, inner_slice: np.ndarray) -> int:
+        if inner_slice.size == 0:
+            return 0
+        inner_med = float(np.median(inner_slice))
+        inner_p85 = float(np.percentile(inner_slice, 85))
+        trimmed = 0
+        for idx in range(max_trim):
+            line = get_line(idx)
+            l_med = float(np.median(line))
+            l_p80 = float(np.percentile(line, 80))
+            is_bright_sliver = (
+                (l_med > 0.72 and l_med > inner_med + 0.20)
+                or (l_p80 > 0.78 and l_p80 > inner_p85 + 0.25)
+            )
+            if is_bright_sliver:
+                trimmed = idx + 1
+            else:
+                break
+        return trimmed
+
+    ref_x = max(4, int(crop_w * 0.05))
+    ref_y = max(4, int(crop_h * 0.05))
+
+    dl = _trim_side(
+        max_x_trim,
+        lambda i: lum[y0:y1, x0 + i],
+        lum[y0:y1, min(x1, x0 + max_x_trim) : min(x1, x0 + max_x_trim + ref_x)],
+    )
+    dr = _trim_side(
+        max_x_trim,
+        lambda i: lum[y0:y1, x1 - 1 - i],
+        lum[y0:y1, max(x0, x1 - max_x_trim - ref_x) : max(x0, x1 - max_x_trim)],
+    )
+    dt = _trim_side(
+        max_y_trim,
+        lambda i: lum[y0 + i, x0:x1],
+        lum[min(y1, y0 + max_y_trim) : min(y1, y0 + max_y_trim + ref_y), x0:x1],
+    )
+    db = _trim_side(
+        max_y_trim,
+        lambda i: lum[y1 - 1 - i, x0:x1],
+        lum[max(y0, y1 - max_y_trim - ref_y) : max(y0, y1 - max_y_trim), x0:x1],
+    )
+
+    nx0, ny0, nx1, ny1 = x0 + dl, y0 + dt, x1 - dr, y1 - db
+    if nx1 <= nx0 + 4 or ny1 <= ny0 + 4:
+        return x0, y0, x1, y1, (False, False, False, False)
+    return nx0, ny0, nx1, ny1, (dl > 0, dt > 0, dr > 0, db > 0)
+
+
 def _rotate_working_copy(rgb_f32: np.ndarray, angle_deg: float, center_xy: tuple[float, float]) -> np.ndarray:
     if abs(angle_deg) < 1e-4:
         return rgb_f32
@@ -353,11 +549,19 @@ def detect_single_frame_crop(
 
     lum0 = _luminance(work)
     grad0 = _local_gradient_map(lum0)
-    x0, y0, x1, y1, _ = _detect_edge_border_indices(lum0, grad0)
+    x0, y0, x1, y1, detected_edges0 = _detect_edge_border_indices(lum0, grad0)
 
     rough_cx = ((x0 + x1) * 0.5) / w
     rough_cy = ((y0 + y1) * 0.5) / h
     deskew_deg = _estimate_deskew_deg(work, (rough_cx, rough_cy), max_deskew_deg=max_deskew_deg)
+    skew_ambiguous = False
+    if abs(deskew_deg) < 0.15:
+        deskew_deg, skew_ambiguous = _estimate_edge_line_deskew_deg(
+            lum0,
+            border_box=(x0, y0, x1, y1),
+            detected_edges=detected_edges0,
+            max_deskew_deg=max_deskew_deg,
+        )
 
     if abs(deskew_deg) >= 0.15:
         work_aligned = _rotate_working_copy(work, deskew_deg, (rough_cx, rough_cy))
@@ -369,7 +573,11 @@ def detect_single_frame_crop(
         grad = grad0
         x0, y0, x1, y1, detected_edges = _detect_edge_border_indices(lum0, grad0)
 
-    has_left, has_top, has_right, has_bot = detected_edges
+    x0, y0, x1, y1, sliver_trimmed = _trim_residual_edge_slivers(lum, x0, y0, x1, y1)
+    has_left = detected_edges[0] or sliver_trimmed[0]
+    has_top = detected_edges[1] or sliver_trimmed[1]
+    has_right = detected_edges[2] or sliver_trimmed[2]
+    has_bot = detected_edges[3] or sliver_trimmed[3]
 
     norm_left = x0 / float(w)
     norm_top = y0 / float(h)
@@ -393,38 +601,68 @@ def detect_single_frame_crop(
 
     removed_w = 1.0 - crop_w
     removed_h = 1.0 - crop_h
+
+    def _is_low_contrast_unopposed(norm_trim: float, opp_detected: bool, edge_slice: np.ndarray, inner_slice: np.ndarray) -> bool:
+        if norm_trim <= 0.09 or opp_detected:
+            return False
+        if norm_trim > 0.18:
+            return True
+        if edge_slice.size == 0 or inner_slice.size == 0:
+            return True
+        edge_med = float(np.median(edge_slice))
+        # Dark outer bands (< 0.15) are always treated conservatively to protect dark skies/night shots.
+        if edge_med < 0.15:
+            return True
+        return abs(edge_med - float(np.median(inner_slice))) < 0.18
+
+    strip_x = max(2, int(w * 0.02))
+    strip_y = max(2, int(h * 0.02))
     unopposed_deep_trim = (
-        (norm_left > 0.09 and not has_right)
-        or (norm_right > 0.09 and not has_left)
-        or (norm_top > 0.09 and not has_bot)
-        or (norm_bot > 0.09 and not has_top)
+        _is_low_contrast_unopposed(norm_left, has_right, lum[:, :strip_x], lum[:, min(w - 1, x0) : min(w, x0 + strip_x * 2)])
+        or _is_low_contrast_unopposed(norm_right, has_left, lum[:, w - strip_x :], lum[:, max(0, x1 - strip_x * 2) : max(1, x1)])
+        or _is_low_contrast_unopposed(norm_top, has_bot, lum[:strip_y, :], lum[min(h - 1, y0) : min(h, y0 + strip_y * 2), :])
+        or _is_low_contrast_unopposed(norm_bot, has_top, lum[h - strip_y :, :], lum[max(0, y1 - strip_y * 2) : max(1, y1), :])
     )
 
     # Dark-Frame Protection: never over-crop night shots, low-key frames, or dense negative skies.
     if removed_w > dark_frame_max_trim or removed_h > dark_frame_max_trim or unopposed_deep_trim:
-        # Keep only thin high-confidence border trims (<= 4% per edge) and fall back
-        # conservatively on any edge that tried to carve deep into a dark scene.
-        safe_left = min(norm_left, 0.04) if norm_left <= 0.08 else 0.0
-        safe_right = min(norm_right, 0.04) if norm_right <= 0.08 else 0.0
-        safe_top = min(norm_top, 0.04) if norm_top <= 0.08 else 0.0
-        safe_bot = min(norm_bot, 0.04) if norm_bot <= 0.08 else 0.0
+        # Keep high-contrast non-dark flatbed/holder borders (up to 18%) and thin border trims
+        # (<= 4%), while falling back conservatively on low-contrast or dark scene edges.
+        def _safe_edge_trim(norm_trim: float, edge_slice: np.ndarray, inner_slice: np.ndarray) -> float:
+            if norm_trim <= 0.08:
+                return min(norm_trim, 0.04)
+            if norm_trim <= 0.18 and edge_slice.size > 0 and inner_slice.size > 0:
+                edge_med = float(np.median(edge_slice))
+                if edge_med >= 0.15 and abs(edge_med - float(np.median(inner_slice))) >= 0.18:
+                    return norm_trim
+            return 0.0
+
+        safe_left = _safe_edge_trim(norm_left, lum[:, :strip_x], lum[:, min(w - 1, x0) : min(w, x0 + strip_x * 2)])
+        safe_right = _safe_edge_trim(norm_right, lum[:, w - strip_x :], lum[:, max(0, x1 - strip_x * 2) : max(1, x1)])
+        safe_top = _safe_edge_trim(norm_top, lum[:strip_y, :], lum[min(h - 1, y0) : min(h, y0 + strip_y * 2), :])
+        safe_bot = _safe_edge_trim(norm_bot, lum[h - strip_y :, :], lum[max(0, y1 - strip_y * 2) : max(1, y1), :])
 
         crop_x = round(safe_left, 6)
         crop_y = round(safe_top, 6)
         crop_w = round(1.0 - safe_left - safe_right, 6)
         crop_h = round(1.0 - safe_top - safe_bot, 6)
 
+        reasons_dark = (
+            (LOW_CROP_CONFIDENCE_REASON, AMBIGUOUS_SKEW_REASON)
+            if skew_ambiguous
+            else (LOW_CROP_CONFIDENCE_REASON,)
+        )
         return FrameGeometry(
             frame_index=frame_index,
             crop_x=crop_x,
             crop_y=crop_y,
             crop_w=crop_w,
             crop_h=crop_h,
-            deskew_deg=0.0,
+            deskew_deg=deskew_deg,
             crop_confidence=0.45,
             rotation_deg=0,
             needs_review=True,
-            review_reasons=(LOW_CROP_CONFIDENCE_REASON,),
+            review_reasons=reasons_dark,
         )
 
     # Confidence scoring based on inner vs border contrast & detected edges
@@ -444,6 +682,11 @@ def detect_single_frame_crop(
     else:
         confidence = min(0.95, 0.80 + min(0.15, inner_spread * 0.3))
 
+    if skew_ambiguous:
+        confidence = min(confidence, 0.72)
+
+    review_reasons = (AMBIGUOUS_SKEW_REASON,) if skew_ambiguous else ()
+
     return FrameGeometry(
         frame_index=frame_index,
         crop_x=round(crop_x, 6),
@@ -453,8 +696,8 @@ def detect_single_frame_crop(
         deskew_deg=deskew_deg,
         crop_confidence=round(float(confidence), 4),
         rotation_deg=0,
-        needs_review=False,
-        review_reasons=(),
+        needs_review=bool(review_reasons),
+        review_reasons=review_reasons,
     )
 
 
