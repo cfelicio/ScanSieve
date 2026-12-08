@@ -425,6 +425,31 @@ class CatalogRepository:
                 (status, completed_items, failed_items, message, utc_now_iso(), job_id),
             )
 
+    def reconcile_interrupted_jobs(self) -> int:
+        """Mark orphaned queued/running jobs and export runs from prior sessions as terminated."""
+        now = utc_now_iso()
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'cancelled',
+                    message = 'Interrupted by application restart',
+                    finished_at = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                (now,),
+            )
+            conn.execute(
+                """
+                UPDATE export_runs
+                SET status = 'failed',
+                    finished_at = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                (now,),
+            )
+            return int(cur.rowcount or 0)
+
     def get_job(self, job_id: int) -> dict[str, Any] | None:
         """Fetch a single job record as a dictionary."""
         with self.connection() as conn:

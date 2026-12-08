@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1199,6 +1200,7 @@ def analyze_catalog_vlm(
     job_id: int | None = None,
     supervisor: LlamaServerManager | None = None,
     stop_supervisor_on_finish: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> VlmAnalysisSummary:
     """Run VLM orientation + quartz date analysis and roll disambiguation over catalog frames."""
     t0 = time.perf_counter()
@@ -1262,96 +1264,113 @@ def analyze_catalog_vlm(
     zoom_count = 0
     needs_review_frames = 0
     touched_folders: set[tuple[int, str]] = set()
+    was_cancelled = False
+
+    def _is_cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
 
     try:
-        repo.update_job(job_id, message="Loading local VLM runtime & model into memory/VRAM...")
-        endpoint, managed_mgr = _resolve_endpoint_for_run(
-            app_paths,
-            settings,
-            endpoint_url=endpoint_url,
-            model_name=model_name,
-            supervisor=supervisor,
-        )
-
-        infer_t0 = time.monotonic()
-        error_samples: list[str] = []
-        for idx, row in enumerate(rows, start=1):
-            fid = int(row["id"])
-            rel_path = str(row["rel_path"])
-            folder_idx = rel_path.rfind("/")
-            folder = rel_path[:folder_idx] if folder_idx >= 0 else ""
-
-            done_so_far = idx - 1
-            if done_so_far > 0:
-                avg_s = (time.monotonic() - infer_t0) / done_so_far
-                eta_str = _format_duration_short(avg_s * (total - done_so_far))
-                pre_msg = f"AI {idx}/{total} ({avg_s:.1f}s/frame, ETA ~{eta_str}): {rel_path}"
-            else:
-                pre_msg = f"AI {idx}/{total}: {rel_path}"
-            repo.update_job(
-                job_id,
-                completed_items=done_so_far,
-                failed_items=errors,
-                message=pre_msg,
+        if _is_cancelled():
+            was_cancelled = True
+        else:
+            repo.update_job(job_id, message="Loading local VLM runtime & model into memory/VRAM...")
+            endpoint, managed_mgr = _resolve_endpoint_for_run(
+                app_paths,
+                settings,
+                endpoint_url=endpoint_url,
+                model_name=model_name,
+                supervisor=supervisor,
             )
 
-            try:
-                upd, used_zoom = analyze_single_frame(
-                    app_paths,
-                    row,
-                    endpoint,
-                    confidence_threshold=eff_threshold,
-                    corner_zoom=eff_corner_zoom,
-                    verify_orientation=verify_orientation,
-                    date_format=eff_date_format,
-                    supervisor=managed_mgr,
+            infer_t0 = time.monotonic()
+            error_samples: list[str] = []
+            for idx, row in enumerate(rows, start=1):
+                if _is_cancelled():
+                    was_cancelled = True
+                    break
+                fid = int(row["id"])
+                rel_path = str(row["rel_path"])
+                folder_idx = rel_path.rfind("/")
+                folder = rel_path[:folder_idx] if folder_idx >= 0 else ""
+
+                done_so_far = idx - 1
+                if done_so_far > 0:
+                    avg_s = (time.monotonic() - infer_t0) / done_so_far
+                    eta_str = _format_duration_short(avg_s * (total - done_so_far))
+                    pre_msg = f"AI {idx}/{total} ({avg_s:.1f}s/frame, ETA ~{eta_str}): {rel_path}"
+                else:
+                    pre_msg = f"AI {idx}/{total}: {rel_path}"
+                repo.update_job(
+                    job_id,
+                    completed_items=done_so_far,
+                    failed_items=errors,
+                    message=pre_msg,
                 )
-                if managed_mgr is not None:
-                    managed_mgr.touch()
 
-                repo.apply_vlm_frame_result(fid, **upd)
-                (app_paths.thumbs_dir / f"frame_{fid}.jpg").unlink(missing_ok=True)
                 try:
-                    app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
-                    with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:
-                        lf.write(
-                            f"{rel_path} | rot={upd['rotation_deg']} ({upd['rotation_confidence']:.2f}) | "
-                            f"date={upd['date_iso'] or upd['date_raw_text'] or '-'} | notes={upd['vlm_notes'] or '-'}\n"
-                        )
-                except OSError:
-                    pass
-                analyzed += 1
-                if used_zoom:
-                    zoom_count += 1
-                if upd["rotation_deg"] != 0:
-                    rotated_frames += 1
-                if upd["date_iso"] is not None:
-                    dated_frames += 1
-                if upd["needs_review"]:
-                    needs_review_frames += 1
-                touched_folders.add((int(row["root_id"]), folder))
-            except Exception as exc:
-                errors += 1
-                err_entry = f"{rel_path}: {type(exc).__name__}: {exc}"
-                logger.warning("VLM analysis failed for %s", err_entry)
-                if len(error_samples) < 5:
-                    error_samples.append(err_entry)
-                try:
-                    app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
-                    with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:
-                        lf.write(f"{rel_path} | ERROR: {type(exc).__name__}: {exc}\n")
-                except OSError:
-                    pass
+                    upd, used_zoom = analyze_single_frame(
+                        app_paths,
+                        row,
+                        endpoint,
+                        confidence_threshold=eff_threshold,
+                        corner_zoom=eff_corner_zoom,
+                        verify_orientation=verify_orientation,
+                        date_format=eff_date_format,
+                        supervisor=managed_mgr,
+                    )
+                    if managed_mgr is not None:
+                        managed_mgr.touch()
 
-            avg_s = (time.monotonic() - infer_t0) / idx
-            eta_s = avg_s * (total - idx)
-            eta_suffix = f", ETA ~{_format_duration_short(eta_s)}" if idx < total else ""
-            repo.update_job(
-                job_id,
-                completed_items=idx,
-                failed_items=errors,
-                message=f"Analyzed {idx}/{total} ({avg_s:.1f}s/frame{eta_suffix}) - {rel_path}",
-            )
+                    repo.apply_vlm_frame_result(fid, **upd)
+                    (app_paths.thumbs_dir / f"frame_{fid}.jpg").unlink(missing_ok=True)
+                    try:
+                        app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
+                        with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:
+                            lf.write(
+                                f"{rel_path} | rot={upd['rotation_deg']} ({upd['rotation_confidence']:.2f}) | "
+                                f"date={upd['date_iso'] or upd['date_raw_text'] or '-'} | notes={upd['vlm_notes'] or '-'}\n"
+                            )
+                    except OSError:
+                        pass
+                    analyzed += 1
+                    if used_zoom:
+                        zoom_count += 1
+                    if upd["rotation_deg"] != 0:
+                        rotated_frames += 1
+                    if upd["date_iso"] is not None:
+                        dated_frames += 1
+                    if upd["needs_review"]:
+                        needs_review_frames += 1
+                    touched_folders.add((int(row["root_id"]), folder))
+                except Exception as exc:
+                    if _is_cancelled():
+                        was_cancelled = True
+                        break
+                    errors += 1
+                    err_entry = f"{rel_path}: {type(exc).__name__}: {exc}"
+                    logger.warning("VLM analysis failed for %s", err_entry)
+                    if len(error_samples) < 5:
+                        error_samples.append(err_entry)
+                    try:
+                        app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
+                        with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:
+                            lf.write(f"{rel_path} | ERROR: {type(exc).__name__}: {exc}\n")
+                    except OSError:
+                        pass
+
+                if _is_cancelled():
+                    was_cancelled = True
+                    break
+
+                avg_s = (time.monotonic() - infer_t0) / idx
+                eta_s = avg_s * (total - idx)
+                eta_suffix = f", ETA ~{_format_duration_short(eta_s)}" if idx < total else ""
+                repo.update_job(
+                    job_id,
+                    completed_items=idx,
+                    failed_items=errors,
+                    message=f"Analyzed {idx}/{total} ({avg_s:.1f}s/frame{eta_suffix}) - {rel_path}",
+                )
 
         roll_resolved = disambiguate_roll_dates(
             repo,
@@ -1359,21 +1378,33 @@ def analyze_catalog_vlm(
             confidence_threshold=eff_threshold,
         )
 
-        # Re-count needs_review & dated across touched frames after roll disambiguation
-        job_status = "failed" if (total > 0 and analyzed == 0 and errors > 0) else "completed"
-        err_suffix = f", {errors} error(s)" if errors > 0 else ""
-        if error_samples:
-            err_suffix += f": {error_samples[0]}"
-        repo.finish_job(
-            job_id,
-            status=job_status,
-            completed_items=analyzed,
-            failed_items=errors,
-            message=(
-                f"VLM analyzed {analyzed}/{total} frames "
-                f"({rotated_frames} rotated, {dated_frames} dated, {roll_resolved} roll-resolved{err_suffix})"
-            ),
-        )
+        if was_cancelled:
+            repo.finish_job(
+                job_id,
+                status="cancelled",
+                completed_items=analyzed,
+                failed_items=errors,
+                message=(
+                    f"Cancelled after {analyzed}/{total} frames "
+                    f"({rotated_frames} rotated, {dated_frames} dated)"
+                ),
+            )
+        else:
+            # Re-count needs_review & dated across touched frames after roll disambiguation
+            job_status = "failed" if (total > 0 and analyzed == 0 and errors > 0) else "completed"
+            err_suffix = f", {errors} error(s)" if errors > 0 else ""
+            if error_samples:
+                err_suffix += f": {error_samples[0]}"
+            repo.finish_job(
+                job_id,
+                status=job_status,
+                completed_items=analyzed,
+                failed_items=errors,
+                message=(
+                    f"VLM analyzed {analyzed}/{total} frames "
+                    f"({rotated_frames} rotated, {dated_frames} dated, {roll_resolved} roll-resolved{err_suffix})"
+                ),
+            )
         return VlmAnalysisSummary(
             total_frames=total,
             analyzed=analyzed,
@@ -1386,6 +1417,25 @@ def analyze_catalog_vlm(
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         )
     except Exception as exc:
+        if _is_cancelled():
+            repo.finish_job(
+                job_id,
+                status="cancelled",
+                completed_items=analyzed,
+                failed_items=errors,
+                message=f"Cancelled after {analyzed}/{total} frames",
+            )
+            return VlmAnalysisSummary(
+                total_frames=total,
+                analyzed=analyzed,
+                errors=errors,
+                rotated_frames=rotated_frames,
+                dated_frames=dated_frames,
+                corner_zoom_queries=zoom_count,
+                roll_resolved_frames=0,
+                needs_review_frames=needs_review_frames,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
         repo.finish_job(
             job_id,
             status="failed",

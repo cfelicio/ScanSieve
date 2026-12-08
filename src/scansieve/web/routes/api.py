@@ -48,6 +48,7 @@ from scansieve.web.jobs import BackgroundJobRunner
 _RE_ROOT_ID = re.compile(r"^/api/roots/(\d+)$")
 _RE_ROOT_RESCAN = re.compile(r"^/api/roots/(\d+)/rescan$")
 _RE_JOB_ID = re.compile(r"^/api/jobs/(\d+)$")
+_RE_JOB_CANCEL = re.compile(r"^/api/jobs/(\d+)/cancel$")
 _RE_FRAME_ID = re.compile(r"^/api/frames/(\d+)$")
 _RE_FRAME_THUMB = re.compile(r"^/api/frames/(\d+)/thumb$")
 _RE_FRAME_RENDER = re.compile(r"^/api/frames/(\d+)/render$")
@@ -557,6 +558,13 @@ class ApiRouter:
                 corner_zoom=corner_zoom,
             )
             return json_response({"job": self.repo.get_job(job_id)}, status=HTTPStatus.ACCEPTED)
+
+        if m := _RE_JOB_CANCEL.match(path):
+            job_id = int(m.group(1))
+            job = self.job_runner.cancel_job(job_id)
+            if job is None:
+                raise LookupError(f"Job {job_id} not found")
+            return json_response({"job": job})
 
         if path == "/api/frames/batch":
             return self._handle_batch_frames(body)

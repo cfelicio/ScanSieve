@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from scansieve.ai.analyzer import analyze_catalog_vlm
 from scansieve.ai.runtime import (
@@ -26,10 +27,14 @@ class BackgroundJobRunner:
         self.paths = paths
         self.repo = repo
         self.no_ai = no_ai
+        # Clear any orphaned queued/running jobs left behind if the app previously exited mid-job.
+        self.repo.reconcile_interrupted_jobs()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scansieve-job")
         self._lock = threading.Lock()
         self._closed = False
         self._active_llama: LlamaServerManager | None = None
+        self._active_llama_job_id: int | None = None
+        self._cancel_events: dict[int, threading.Event] = {}
 
     def get_llama_server_info(self) -> tuple[bool, int | None]:
         with self._lock:
@@ -193,10 +198,23 @@ class BackgroundJobRunner:
             message="Queued AI orientation & date OCR analysis",
             status="queued",
         )
+        cancel_ev = threading.Event()
+        with self._lock:
+            self._cancel_events[job_id] = cancel_ev
 
         def _run() -> None:
             mgr: LlamaServerManager | None = None
             try:
+                if cancel_ev.is_set():
+                    self.repo.finish_job(
+                        job_id,
+                        status="cancelled",
+                        completed_items=0,
+                        failed_items=0,
+                        message="Cancelled by user",
+                    )
+                    return
+
                 use_managed = not endpoint_url and settings.mode == "managed"
                 if use_managed:
                     mgr = LlamaServerManager(
@@ -210,6 +228,7 @@ class BackgroundJobRunner:
                     )
                     with self._lock:
                         self._active_llama = mgr
+                        self._active_llama_job_id = job_id
 
                 analyze_catalog_vlm(
                     paths=self.paths,
@@ -221,26 +240,82 @@ class BackgroundJobRunner:
                     job_id=job_id,
                     supervisor=mgr,
                     stop_supervisor_on_finish=True,
+                    cancel_event=cancel_ev,
                 )
             except Exception as exc:
-                self.repo.finish_job(
-                    job_id,
-                    status="failed",
-                    completed_items=0,
-                    failed_items=1,
-                    message=f"{type(exc).__name__}: {exc}",
-                )
+                if cancel_ev.is_set():
+                    self.repo.finish_job(
+                        job_id,
+                        status="cancelled",
+                        completed_items=0,
+                        failed_items=0,
+                        message="Cancelled by user",
+                    )
+                else:
+                    self.repo.finish_job(
+                        job_id,
+                        status="failed",
+                        completed_items=0,
+                        failed_items=1,
+                        message=f"{type(exc).__name__}: {exc}",
+                    )
             finally:
                 if mgr is not None:
                     mgr.stop()
                 with self._lock:
                     if self._active_llama is mgr:
                         self._active_llama = None
+                        self._active_llama_job_id = None
+                    self._cancel_events.pop(job_id, None)
 
         with self._lock:
             if not self._closed:
                 self._executor.submit(_run)
         return job_id
+
+    def cancel_job(self, job_id: int) -> dict[str, Any] | None:
+        """Request cooperative cancellation of a queued or running background job."""
+        job = self.repo.get_job(job_id)
+        if job is None:
+            return None
+        if job["status"] not in ("queued", "running"):
+            return job
+
+        mgr_to_stop: LlamaServerManager | None = None
+        has_cancel_hook = False
+        with self._lock:
+            cancel_ev = self._cancel_events.get(job_id)
+            if cancel_ev is not None:
+                cancel_ev.set()
+                has_cancel_hook = True
+            if self._active_llama is not None and self._active_llama_job_id == job_id:
+                mgr_to_stop = self._active_llama
+
+        if has_cancel_hook:
+            if job["status"] == "queued":
+                self.repo.finish_job(
+                    job_id,
+                    status="cancelled",
+                    completed_items=int(job.get("completed_items") or 0),
+                    failed_items=int(job.get("failed_items") or 0),
+                    message="Cancelled by user",
+                )
+            else:
+                self.repo.update_job(job_id, message="Cancelling...")
+        else:
+            # No live worker hook (e.g. stale job record) -> mark cancelled immediately
+            self.repo.finish_job(
+                job_id,
+                status="cancelled",
+                completed_items=int(job.get("completed_items") or 0),
+                failed_items=int(job.get("failed_items") or 0),
+                message="Cancelled by user",
+            )
+
+        if mgr_to_stop is not None:
+            mgr_to_stop.stop()
+
+        return self.repo.get_job(job_id)
 
     def submit_export_run(
         self,
@@ -317,8 +392,11 @@ class BackgroundJobRunner:
     def shutdown(self) -> None:
         with self._lock:
             self._closed = True
+            for ev in self._cancel_events.values():
+                ev.set()
             mgr = self._active_llama
             self._active_llama = None
+            self._active_llama_job_id = None
         if mgr is not None:
             mgr.stop()
         self._executor.shutdown(wait=True, cancel_futures=False)

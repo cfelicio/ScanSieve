@@ -173,6 +173,13 @@ export function triggerAnalyzeAi(payload = {}) {
   });
 }
 
+export function cancelJob(jobId) {
+  return requestJson(`/api/jobs/${jobId}/cancel`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
 export function fetchExportSettings() {
   return requestJson("/api/export/settings");
 }

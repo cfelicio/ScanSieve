@@ -2,6 +2,14 @@
 
 All notable changes to **ScanSieve** are documented in this file.
 
+## [0.2.0] - 2026-12-08
+
+### Added
+- **Cancel VLM Analysis:** Added `POST /api/jobs/{id}/cancel`, cooperative `cancel_event` support in `analyze_catalog_vlm()` (stopping managed `llama-server` immediately to free VRAM while preserving already-analyzed frames and roll disambiguation), and **Cancel** buttons in the top progress banner, sidebar job bar, and **Settings -> AI Runtime** modal.
+
+### Fixed
+- **Stale In-Progress Jobs Across App Restarts:** Added `CatalogRepository.reconcile_interrupted_jobs()` on server startup so closing and reopening ScanSieve while a VLM or background job was running automatically marks orphaned `queued`/`running` jobs as `cancelled` (`Interrupted by application restart`) and clears stuck progress indicators.
+
 ## [0.1.3] - 2026-12-02
 
 ### Added

@@ -688,4 +688,83 @@ def test_delete_root_removes_from_catalog_and_preserves_source_files(tmp_path: P
         assert st_missing == 404
 
 
+def test_server_startup_reconciles_interrupted_jobs(tmp_path: Path) -> None:
+    """Orphaned queued/running jobs from a prior crashed/closed session are cleared on startup."""
+    data_dir = tmp_path / "restart_data"
+    paths = get_app_paths(data_dir)
+    paths.ensure_dirs()
+    repo = CatalogRepository(paths.db_path)
+    j1 = repo.create_job("analyze_vlm", total_items=10, message="AI 3/10", status="running")
+    j2 = repo.create_job("scan", total_items=5, message="Queued scan", status="queued")
+
+    with running_server(data_dir) as (_, port):
+        st, body = _http_json(port, "GET", "/api/jobs")
+        assert st == 200
+        assert body["active_count"] == 0
+        by_id = {j["id"]: j for j in body["jobs"]}
+        assert by_id[j1]["status"] == "cancelled"
+        assert by_id[j1]["finished_at"] is not None
+        assert "restart" in (by_id[j1]["message"] or "").lower()
+        assert by_id[j2]["status"] == "cancelled"
+        assert by_id[j2]["finished_at"] is not None
+
+
+def test_cancel_vlm_job_endpoint_stops_active_analysis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /api/jobs/<id>/cancel signals cancel_event, stops llama-server, and marks job cancelled."""
+    entered = threading.Event()
+    cancelled_seen = threading.Event()
+    stopped_llama = threading.Event()
+
+    class _FakeLlamaMgr:
+        def __init__(self, *_a, **_kw) -> None:
+            self.is_running = True
+            self.port = 18080
+
+        def stop(self) -> None:
+            self.is_running = False
+            stopped_llama.set()
+
+    def _fake_analyze(**kwargs) -> None:
+        entered.set()
+        cancel_ev = kwargs["cancel_event"]
+        assert cancel_ev is not None
+        if cancel_ev.wait(timeout=3.0):
+            cancelled_seen.set()
+        repo = CatalogRepository(kwargs["paths"].db_path)
+        repo.finish_job(
+            kwargs["job_id"],
+            status="cancelled",
+            completed_items=0,
+            failed_items=0,
+            message="Cancelled after 0/5 frames",
+        )
+
+    monkeypatch.setattr("scansieve.web.jobs.LlamaServerManager", _FakeLlamaMgr)
+    monkeypatch.setattr("scansieve.web.jobs.analyze_catalog_vlm", _fake_analyze)
+
+    with running_server(tmp_path / "cancel_data") as (_, port):
+        st_start, start_body = _http_json(port, "POST", "/api/jobs/analyze-ai", body={})
+        assert st_start == 202
+        job_id = start_body["job"]["id"]
+        assert entered.wait(timeout=3.0)
+
+        st_cancel, cancel_body = _http_json(port, "POST", f"/api/jobs/{job_id}/cancel", body={})
+        assert st_cancel == 200
+        assert cancel_body["job"]["id"] == job_id
+        assert cancelled_seen.wait(timeout=3.0)
+        assert stopped_llama.wait(timeout=3.0)
+
+        _wait_for_jobs_idle(port)
+        st_get, job_after = _http_json(port, "GET", f"/api/jobs/{job_id}")
+        assert st_get == 200
+        assert job_after["status"] == "cancelled"
+
+        st_404, _ = _http_json(port, "POST", "/api/jobs/999999/cancel", body={})
+        assert st_404 == 404
+
+
+
 

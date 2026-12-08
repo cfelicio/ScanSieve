@@ -42,6 +42,8 @@ const state = {
   knownFinishedJobIds: new Set(),
   lastProgressTick: "",
   lastPeriodicRefreshAt: 0,
+  activeVlmJobId: null,
+  cancellingJobId: null,
   aiStatus: null,
   wizardShownThisSession: false,
   pendingConfirmCallback: null,
@@ -53,8 +55,8 @@ function cacheElements() {
   const ids = [
     "btnViewGrid", "btnViewInspector", "searchInput", "sortSelect",
     "btnAddRoot", "btnAnalyzeGeom", "btnAnalyzeAi", "btnHelp", "smartFilters", "rootsTree",
-    "btnClearFolder", "jobBar", "jobLabel", "jobPct", "jobFill", "jobMessage",
-    "stageJobBanner", "stageJobLabel", "stageJobPct", "stageJobFill", "stageJobMsg",
+    "btnClearFolder", "jobBar", "jobLabel", "jobPct", "jobFill", "jobMessage", "btnCancelJob",
+    "stageJobBanner", "stageJobLabel", "stageJobPct", "stageJobFill", "stageJobMsg", "btnCancelStageJob",
     "gridView", "gridEmpty", "btnEmptyAddRoot", "contactGrid", "paginationBar",
     "btnPrevPage", "pageLabel", "btnNextPage", "batchBar", "batchCount",
     "btnBatchSelectAll", "btnBatchClear", "btnBatchApprove", "btnBatchReject",
@@ -87,7 +89,7 @@ function cacheElements() {
     "aiInstallDetails", "chkAiExternalMode", "chkAiDisabled", "aiManagedSection",
     "selAiBackend", "selAiModelProfile", "btnAiDownload", "aiDownloadProgressWrap",
     "aiDownloadLabel", "aiDownloadPct", "aiDownloadFill", "aiDownloadMsg",
-    "aiAnalyzeProgressWrap", "aiAnalyzeLabel", "aiAnalyzePct", "aiAnalyzeFill", "aiAnalyzeMsg",
+    "aiAnalyzeProgressWrap", "aiAnalyzeLabel", "aiAnalyzePct", "aiAnalyzeFill", "aiAnalyzeMsg", "btnCancelAiJob",
     "aiExternalSection", "inpAiEndpointUrl", "inpAiExternalModel",
     "inpAiThreshold", "selAiDateFormat", "chkAiCornerZoom", "chkAiReanalyze", "aiSettingsError",
     "btnAiSaveSettings", "btnAiRunAnalysis",
@@ -846,7 +848,7 @@ async function pollJobs() {
     // Seed historical terminal jobs on initial load so we don't spuriously reload on startup
     if (!state.jobsInitialized) {
       for (const j of jobs) {
-        if ((j.status === "completed" || j.status === "failed") && !state.lastActiveJobIds.has(j.id)) {
+        if ((j.status === "completed" || j.status === "failed" || j.status === "cancelled") && !state.lastActiveJobIds.has(j.id)) {
           state.knownFinishedJobIds.add(j.id);
         }
       }
@@ -863,7 +865,7 @@ async function pollJobs() {
     let newlyCompletedJob = null;
 
     for (const j of jobs) {
-      if (j.status === "completed" || j.status === "failed") {
+      if (j.status === "completed" || j.status === "failed" || j.status === "cancelled") {
         const wasTracked = state.lastActiveJobIds.has(j.id);
         const isNewlyFinished = !state.knownFinishedJobIds.has(j.id);
         if (wasTracked || isNewlyFinished) {
@@ -871,7 +873,7 @@ async function pollJobs() {
           state.knownFinishedJobIds.add(j.id);
           if (j.status === "failed") {
             newlyFailedJob = j;
-          } else if (j.failed_items > 0) {
+          } else if (j.status === "completed" && j.failed_items > 0) {
             newlyWarnJob = j;
           } else if (!newlyCompletedJob) {
             newlyCompletedJob = j;
@@ -961,17 +963,27 @@ async function pollJobs() {
     el.btnWizDownload.disabled = Boolean(aiJob);
 
     const vlmJob = jobs.find((j) => j.job_type === "analyze_vlm" && (j.status === "queued" || j.status === "running"));
+    state.activeVlmJobId = vlmJob ? vlmJob.id : null;
+    const isCancellingVlm = Boolean(vlmJob && state.cancellingJobId === vlmJob.id);
+    if (!vlmJob) {
+      state.cancellingJobId = null;
+    }
+
     if (vlmJob) {
       el.aiAnalyzeProgressWrap.classList.remove("hidden");
       const total = Math.max(1, vlmJob.total_items || 0);
       const pct = vlmJob.total_items ? Math.min(100, Math.round((vlmJob.completed_items / total) * 100)) : 5;
-      el.aiAnalyzeLabel.textContent = "AI Analysis Running";
+      el.aiAnalyzeLabel.textContent = isCancellingVlm ? "Cancelling AI Analysis..." : "AI Analysis Running";
       el.aiAnalyzePct.textContent = vlmJob.total_items ? `${vlmJob.completed_items}/${vlmJob.total_items} (${pct}%)` : "...";
       el.aiAnalyzeFill.style.width = `${pct}%`;
       el.aiAnalyzeMsg.textContent = vlmJob.message || "";
       el.btnAiRunAnalysis.disabled = true;
+      el.btnCancelAiJob.classList.remove("hidden");
+      el.btnCancelAiJob.disabled = isCancellingVlm;
+      el.btnCancelAiJob.textContent = isCancellingVlm ? "Cancelling..." : "Cancel";
     } else {
       el.btnAiRunAnalysis.disabled = el.chkAiDisabled.checked;
+      el.btnCancelAiJob.classList.add("hidden");
       const lastVlmJob = jobs[0]?.job_type === "analyze_vlm" ? jobs[0] : null;
       if (lastVlmJob && lastVlmJob.status === "failed") {
         el.aiAnalyzeProgressWrap.classList.remove("hidden");
@@ -984,24 +996,32 @@ async function pollJobs() {
       }
     }
 
-    const displayJob = active || (jobs[0] && jobs[0].status === "completed" ? null : jobs[0]);
+    const displayJob = active || (jobs[0] && (jobs[0].status === "completed" || jobs[0].status === "cancelled") ? null : jobs[0]);
     if (active) {
       const total = Math.max(1, active.total_items || 0);
       const pct = active.total_items ? Math.min(100, Math.round((active.completed_items / total) * 100)) : 12;
       const labelText = active.job_type.replaceAll("_", " ");
       const pctText = active.total_items ? `${active.completed_items}/${active.total_items} (${pct}%)` : "...";
+      const canCancelActive = active.job_type === "analyze_vlm";
+      const cancellingActive = canCancelActive && state.cancellingJobId === active.id;
 
       el.jobBar.classList.remove("hidden");
       el.jobLabel.textContent = labelText;
       el.jobPct.textContent = pctText;
       el.jobFill.style.width = `${pct}%`;
       el.jobMessage.textContent = active.message || "";
+      el.btnCancelJob.classList.toggle("hidden", !canCancelActive);
+      el.btnCancelJob.disabled = cancellingActive;
+      el.btnCancelJob.textContent = cancellingActive ? "Cancelling..." : "Cancel";
 
       el.stageJobBanner.classList.remove("hidden");
       el.stageJobLabel.textContent = labelText;
       el.stageJobPct.textContent = pctText;
       el.stageJobFill.style.width = `${pct}%`;
       el.stageJobMsg.textContent = active.message || "";
+      el.btnCancelStageJob.classList.toggle("hidden", !canCancelActive);
+      el.btnCancelStageJob.disabled = cancellingActive;
+      el.btnCancelStageJob.textContent = cancellingActive ? "Cancelling..." : "Cancel";
 
       scheduleJobPoll(900);
     } else if (displayJob && displayJob.status === "failed") {
@@ -1011,17 +1031,21 @@ async function pollJobs() {
       el.jobPct.textContent = "!";
       el.jobFill.style.width = "100%";
       el.jobMessage.textContent = displayJob.message || "";
+      el.btnCancelJob.classList.add("hidden");
 
       el.stageJobBanner.classList.remove("hidden");
       el.stageJobLabel.textContent = labelText;
       el.stageJobPct.textContent = "!";
       el.stageJobFill.style.width = "100%";
       el.stageJobMsg.textContent = displayJob.message || "";
+      el.btnCancelStageJob.classList.add("hidden");
 
       scheduleJobPoll(6000);
     } else {
       el.jobBar.classList.add("hidden");
       el.stageJobBanner.classList.add("hidden");
+      el.btnCancelJob.classList.add("hidden");
+      el.btnCancelStageJob.classList.add("hidden");
       scheduleJobPoll(7000);
     }
     updateAiTopbarButton(jobs);
@@ -1460,6 +1484,30 @@ async function openExportDrawer() {
 function bindEvents() {
   el.btnViewGrid.addEventListener("click", () => switchView("grid"));
   el.btnViewInspector.addEventListener("click", () => switchView("inspector"));
+
+  const handleCancelVlmJob = async () => {
+    const jobId = state.activeVlmJobId;
+    if (!jobId || state.cancellingJobId === jobId) return;
+    state.cancellingJobId = jobId;
+    for (const btn of [el.btnCancelJob, el.btnCancelStageJob, el.btnCancelAiJob]) {
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Cancelling...";
+      }
+    }
+    try {
+      await api.cancelJob(jobId);
+      showToast("Cancelling AI analysis...");
+      pollJobsSoon();
+    } catch (err) {
+      state.cancellingJobId = null;
+      showToast(`Cancel failed: ${err.message}`);
+      pollJobsSoon();
+    }
+  };
+  el.btnCancelJob.addEventListener("click", handleCancelVlmJob);
+  el.btnCancelStageJob.addEventListener("click", handleCancelVlmJob);
+  el.btnCancelAiJob.addEventListener("click", handleCancelVlmJob);
 
   // Smart filters
   el.smartFilters.addEventListener("click", (e) => {

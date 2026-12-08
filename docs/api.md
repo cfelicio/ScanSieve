@@ -136,6 +136,9 @@ Lists recent jobs (newest first). Query params: `limit` (1–100, default `25`),
 #### `GET /api/jobs/{id}`
 Returns a single job record (`404 Not Found` if missing).
 
+#### `POST /api/jobs/{id}/cancel`
+Requests cooperative cancellation of a queued or running background job (stops managed `llama-server` immediately for active `analyze_vlm` jobs so VRAM is freed without discarding already-analyzed frames). Returns `200 OK` with `{"job": ...}` (`404 Not Found` if missing).
+
 ---
 
 ### Frames & Catalog Queries
