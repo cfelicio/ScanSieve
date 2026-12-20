@@ -22,6 +22,25 @@ _EXIF_IFD_TAG = 34665
 _EXIF_DATETIME_ORIGINAL = 36867
 _EXIF_CREATE_DATE = 36868
 _EXIF_USER_COMMENT = 37510
+_XML_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_ARGFILE_WS_RE = re.compile(r"[\r\n\t]+")
+_ARGFILE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _sanitize_xml_text(value: str) -> str:
+    """Strip control characters illegal in XML 1.0 text/attributes."""
+    return _XML_ILLEGAL_CTRL_RE.sub("", value)
+
+
+def _sanitize_argfile_value(value: str, field_name: str, *, reject_newlines: bool = False) -> str:
+    """Ensure a value written into ExifTool's line-delimited -@ argfile stays strictly single-line."""
+    if reject_newlines:
+        if any(ch in value for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"Unsafe control character or newline in ExifTool {field_name}: {value!r}")
+        return value
+    cleaned = _ARGFILE_WS_RE.sub(" ", value)
+    cleaned = _ARGFILE_CTRL_RE.sub("", cleaned).strip()
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,27 +105,32 @@ def build_provenance_comment(meta: FrameExportMetadata) -> str | None:
 def build_xmp_packet(meta: FrameExportMetadata) -> bytes:
     """Build a compact UTF-8 XMP RDF packet preserving scan timestamp and source provenance."""
     attrs: list[str] = []
-    software = build_software_string(meta.scanner_software)
+    software = _sanitize_xml_text(build_software_string(meta.scanner_software))
     attrs.append(f'xmp:CreatorTool="{html.escape(software, quote=True)}"')
     if meta.scan_datetime and meta.scan_datetime.strip():
-        attrs.append(f'xmp:CreateDate="{html.escape(meta.scan_datetime.strip(), quote=True)}"')
+        attrs.append(
+            f'xmp:CreateDate="{html.escape(_sanitize_xml_text(meta.scan_datetime.strip()), quote=True)}"'
+        )
     if meta.date_iso and meta.date_iso.strip():
-        clean_photo_date = meta.date_iso.strip()
+        clean_photo_date = _sanitize_xml_text(meta.date_iso.strip())
         attrs.append(f'photoshop:DateCreated="{html.escape(clean_photo_date, quote=True)}"')
         attrs.append(f'scansieve:PhotoDate="{html.escape(clean_photo_date, quote=True)}"')
     if meta.scanner_make:
-        attrs.append(f'tiff:Make="{html.escape(meta.scanner_make.strip(), quote=True)}"')
+        attrs.append(
+            f'tiff:Make="{html.escape(_sanitize_xml_text(meta.scanner_make.strip()), quote=True)}"'
+        )
     if meta.scanner_model:
-        attrs.append(f'tiff:Model="{html.escape(meta.scanner_model.strip(), quote=True)}"')
+        attrs.append(
+            f'tiff:Model="{html.escape(_sanitize_xml_text(meta.scanner_model.strip()), quote=True)}"'
+        )
 
     extra_elems: list[str] = []
     if meta.record_source_provenance:
         prov = build_provenance_comment(meta)
         if prov:
-            extra_elems.append(f"<dc:source>{html.escape(prov)}</dc:source>")
-        extra_elems.append(
-            f"<scansieve:SourceRelPath>{html.escape(meta.source_rel_path.replace(chr(92), '/'))}</scansieve:SourceRelPath>"
-        )
+            extra_elems.append(f"<dc:source>{html.escape(_sanitize_xml_text(prov))}</dc:source>")
+        rel_clean = _sanitize_xml_text(meta.source_rel_path.replace(chr(92), "/"))
+        extra_elems.append(f"<scansieve:SourceRelPath>{html.escape(rel_clean)}</scansieve:SourceRelPath>")
         extra_elems.append(f"<scansieve:FrameIndex>{int(meta.frame_index)}</scansieve:FrameIndex>")
 
     body_xml = "".join(extra_elems)
@@ -254,7 +278,11 @@ def apply_exiftool_metadata(target_path: Path, meta: FrameExportMetadata, exifto
         "filename=utf8",
     ]
 
-    photo_raw = meta.date_iso.strip() if meta.date_iso and meta.date_iso.strip() else None
+    photo_raw = (
+        _sanitize_argfile_value(meta.date_iso, "date_iso")
+        if meta.date_iso and meta.date_iso.strip()
+        else None
+    )
     if photo_raw:
         photo_dt = format_exif_datetime(photo_raw, default_time="12:00:00")
         if photo_dt:
@@ -270,25 +298,41 @@ def apply_exiftool_metadata(target_path: Path, meta: FrameExportMetadata, exifto
         arg_lines.append(f"-XMP-photoshop:DateCreated={photo_raw}")
 
     if meta.scan_datetime and meta.scan_datetime.strip():
-        scan_clean = meta.scan_datetime.strip()
-        scan_exif = format_exif_datetime(scan_clean, default_time="12:00:00")
-        if scan_exif:
-            arg_lines.append(f"-EXIF:CreateDate={scan_exif}")
-        arg_lines.append(f"-XMP-xmp:CreateDate={scan_clean}")
+        scan_clean = _sanitize_argfile_value(meta.scan_datetime, "scan_datetime")
+        if scan_clean:
+            scan_exif = format_exif_datetime(scan_clean, default_time="12:00:00")
+            if scan_exif:
+                arg_lines.append(f"-EXIF:CreateDate={scan_exif}")
+            arg_lines.append(f"-XMP-xmp:CreateDate={scan_clean}")
 
     if meta.scanner_make:
-        arg_lines.append(f"-Make={meta.scanner_make.strip()}")
+        make_clean = _sanitize_argfile_value(meta.scanner_make, "scanner_make")
+        if make_clean:
+            arg_lines.append(f"-Make={make_clean}")
     if meta.scanner_model:
-        arg_lines.append(f"-Model={meta.scanner_model.strip()}")
-    arg_lines.append(f"-Software={build_software_string(meta.scanner_software)}")
+        model_clean = _sanitize_argfile_value(meta.scanner_model, "scanner_model")
+        if model_clean:
+            arg_lines.append(f"-Model={model_clean}")
+    sw_clean = _sanitize_argfile_value(build_software_string(meta.scanner_software), "software")
+    if sw_clean:
+        arg_lines.append(f"-Software={sw_clean}")
 
     prov = build_provenance_comment(meta)
     if prov:
-        arg_lines.append(f"-EXIF:UserComment={prov}")
-        arg_lines.append(f"-XMP-dc:Source={prov}")
+        prov_clean = _sanitize_argfile_value(prov, "provenance")
+        if prov_clean:
+            arg_lines.append(f"-EXIF:UserComment={prov_clean}")
+            arg_lines.append(f"-XMP-dc:Source={prov_clean}")
 
+    safe_target = _sanitize_argfile_value(str(target_path), "target_path", reject_newlines=True)
+    if safe_target.startswith("#"):
+        safe_target = str(target_path.resolve())
+        safe_target = _sanitize_argfile_value(safe_target, "target_path", reject_newlines=True)
     arg_lines.append("--")
-    arg_lines.append(str(target_path))
+    arg_lines.append(safe_target)
+
+    if any(ch in line for line in arg_lines for ch in ("\r", "\n", "\x00")):
+        raise ValueError("ExifTool argfile line contains forbidden newline or NUL character")
 
     argfile_path: Path | None = None
     try:

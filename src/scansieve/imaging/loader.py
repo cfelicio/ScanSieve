@@ -100,7 +100,8 @@ def _clean_tag_str(value: Any) -> str | None:
         text = value.decode("utf-8", errors="replace")
     else:
         text = str(value)
-    text = text.replace("\x00", "").strip()
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    text = re.sub(r"[\x00-\x1f\x7f]", "", text).strip()
     return text or None
 
 

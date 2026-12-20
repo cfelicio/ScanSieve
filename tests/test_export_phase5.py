@@ -750,6 +750,54 @@ def test_overwrite_false_concurrent_exports_produce_distinct_paths(tmp_path: Pat
     assert not list(out_dir.glob("*.tmp*"))
 
 
+def test_exiftool_argfile_blocks_newline_injection_and_xmp_strips_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-027: Hostile newlines/controls must not inject ExifTool argfile lines or break XMP."""
+    import subprocess
+    import xml.etree.ElementTree as ET
+
+    from scansieve.export.metadata import (
+        FrameExportMetadata,
+        apply_exiftool_metadata,
+        build_xmp_packet,
+    )
+
+    hostile_meta = FrameExportMetadata(
+        date_iso="1998-07-24\n-o\n/tmp/bad",
+        scan_datetime="2020-01-01T12:00:00\r\n-execute",
+        scanner_make="Nikon\n-o\n/tmp/evil.tif",
+        scanner_model="LS-5000\x00\x07\x0b",
+        scanner_software="VueScan\n-config\nevil.cfg",
+        source_rel_path="roll\n01/scan\x01.tif",
+        frame_index=0,
+    )
+
+    # XMP must remain well-formed XML 1.0
+    xmp_bytes = build_xmp_packet(hostile_meta)
+    ET.fromstring(xmp_bytes)
+
+    captured: list[str] = []
+
+    def _fake_run(cmd, **_kwargs):
+        captured.append(Path(cmd[2]).read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("scansieve.export.metadata.subprocess.run", _fake_run)
+    apply_exiftool_metadata(tmp_path / "safe.tif", hostile_meta, "exiftool")
+    lines = captured[0].splitlines()
+    assert not any(ln.strip() in ("-o", "-execute", "-config") for ln in lines)
+    assert lines[-2] == "--"
+    assert lines[-1].endswith("safe.tif")
+    for ln in lines:
+        assert "\x00" not in ln and "\r" not in ln
+
+    # Target filename with embedded newline must be rejected outright
+    with pytest.raises(ValueError, match="Unsafe control"):
+        apply_exiftool_metadata(tmp_path / "bad\nname.tif", FrameExportMetadata(), "exiftool")
+
+
+
 def test_exiftool_unicode_path_argfile_and_cleanup(tmp_path: Path) -> None:
     """AUD-013: Unicode paths use UTF-8 -@ argfile with -charset filename=utf8 and -- separator."""
     from scansieve.export.metadata import FrameExportMetadata, apply_exiftool_metadata
