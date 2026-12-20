@@ -1,85 +1,54 @@
-# ScanSieve — Master Architecture & Engineering Invariants
+# ScanSieve — Agent Repository Guide
 
-### Project Mission
-**ScanSieve** is a cross-platform (Windows, macOS, Linux), fully open-source (`AGPL-3.0-or-later`), local-first archival processor for digitized film scans (Nikon Coolscan `.NEF`, Epson flatbed `.TIFF`, VueScan/SilverFast TIFFs). It automates border cropping, multi-frame flatbed splitting, upright rotation, quartz date-stamp OCR, optional 16-bit tonal/inversion adjustments with live before/after visual review, and non-destructive parallel export of 16-bit archival masters and viewing copies.
+## Durable Repository Facts
 
-### Core Technical Stack
-* **Language & Packaging:** Python 3.13+ (3.14 preferred, GIL-enabled for universal binary wheel compatibility), packaged with `setuptools` (`pyproject.toml`, `src/scansieve` layout) in a local `.venv` (`python -m venv .venv && python -m pip install -e ".[test]"`).
-* **16-Bit Imaging & Color:** `tifffile`, `imagecodecs`, `numpy`, `opencv-python-headless`, `Pillow` (built with LittleCMS2 / `ImageCms`).
-* **Backend & State:** Python standard-library HTTP server (`http.server.ThreadingHTTPServer` bound to loopback `127.0.0.1` with Host-header validation, mirroring ShotSieve), standard-library `sqlite3` (WAL mode), `pydantic`.
-* **Frontend:** Vanilla HTML5, CSS3, and ES Modules + HTML5 Canvas (zero Node.js/npm build chain).
-* **Local AI Runtime (Coupled, On-Demand):** Managed `llama.cpp` (`llama-server`) prebuilt binary + quantized open-weight Vision-Language Model (GGUF + `mmproj`) downloaded on demand into `data/runtime/`. Supports CUDA, Vulkan, Metal, and CPU fallback without shipping PyTorch. Also supports `--no-ai` mode and pointing to an existing OpenAI-compatible vision endpoint.
-* **Metadata:** Auto-detected `exiftool` subprocess when available, with a clean pure-Python TIFF/EXIF tag fallback.
+- **Purpose:** local-first, cross-platform processor for digitized film scans (`.nef`, `.tif`, `.tiff`): catalog ingest, border crop/deskew, multi-frame strip splitting, upright rotation, quartz date OCR, B&W/negative detection, 16-bit tonal review, and non-destructive 16-bit archival TIFF plus sRGB viewing-copy export. Licensed `AGPL-3.0-or-later`; package version `0.2.0`.
+- **Stack:** Python `>=3.13` with `setuptools` and a `src/scansieve` layout; Typer CLI, Pydantic 2 models, stdlib `sqlite3` and `http.server.ThreadingHTTPServer`. Imaging uses `tifffile`, `imagecodecs`, `numpy`, `opencv-python-headless`, and Pillow `ImageCms`. The UI in `src/scansieve/web/static/` is vanilla HTML5/CSS3/ES modules plus Canvas; it has no Node/npm build or runtime dependency.
+- **Optional AI:** managed `llama.cpp` release `b12780` (`llama-server`) and quantized Qwen VL GGUF/mmproj profiles are downloaded on demand into `data/runtime/` with SHA256/size checks. Manifests cover Windows/Linux x64 (`cuda`, `vulkan`, `cpu`) and macOS arm64 (`metal`); an external OpenAI-compatible endpoint and `--no-ai` are also supported. No PyTorch.
+- **Module boundaries:** `cli.py` (Typer commands: `inspect`, `scan`, `status`, `analyze-geometry`, `test-render`, `serve`, `analyze-ai`, `ai status|download`, `export`) → `db` (`schema`, `repository`, `scanner`; WAL SQLite `source_files` 1:N `frames`) → `imaging` (`loader`, `color`, `detect`, `geometry`, `pipeline`, `analyze`) → `ai` (`manifest`, `runtime`, `analyzer`) → `export` (`profile`, `metadata`, `writer`, `runner`) → `web` (`app`, `cache`, `fs`, `jobs`, `routes/api`, `static`). `config.py` resolves mutable state under `data/` (`catalog.db`, `previews/proxy`, `previews/thumbs`, `runtime`, `logs`) from `--data-dir`, `SCANSIEVE_DATA_DIR`, cwd, or the frozen executable directory.
+- **Entry points:** console script `scansieve = scansieve.cli:main`; `python -m scansieve` and `python -m scansieve.cli`; PyInstaller entry `scansieve.desktop:main` (no arguments → `serve --open`); `run.bat`/`run.sh` run `serve --open` from the repo's `.venv`. Package data includes `web/static/*.html`, `*.js`, `*.css`.
+- **Versions and platforms:** declared minimums are `tifffile>=2024.9.20`, `imagecodecs>=2024.9.22`, `numpy>=2.0.0`, `opencv-python-headless>=4.10.0`, `pillow>=11.0.0`, `pydantic>=2.9.0`, `typer>=0.12.0`; extras `pytest>=8.0.0`, `ruff>=0.9.0`, `pyinstaller>=6.10.0`. There is no lockfile, so installed versions are not pins. CI (`.github/workflows/ci.yml`) lints/tests on Ubuntu, macOS, and Windows with Python `3.13`, then builds a PyInstaller portable bundle with `.[release]` on push/workflow-dispatch.
 
-### Non-Negotiable Engineering Invariants
-1. **Strict Read-Only Source Policy:** Never modify, rename, move, or delete original scan files. If a configured source root is unmounted/offline during a rescan, mark its records as `offline`—never purge user edits or frame metadata.
-2. **True 16-Bit Math End-to-End:** Never truncate full-resolution images to `uint8` during cropping, deskewing, rotation, negative inversion, or tonal adjustment. All pixel math operates on normalized `float32` (`[0.0, 1.0]`) derived from `uint16` (or `uint8` if source is 8-bit) and writes back to `uint16` on 16-bit export.
-3. **SubIFD Selection & Root-IFD Metadata Inheritance (Nikon Scan `.NEF` Rule):**
-   * Nikon Scan `.NEF` files store a small 8-bit `REDUCEDIMAGE` thumbnail on `TiffPage 0` and the full-resolution 16-bit RGB master inside a `SubIFD` (e.g., `TiffPage (0, 0)`), while `InterColorProfile` (Tag `34675`, e.g., `Nikon Adobe RGB 4.0.0.3000`), `Make`, `Model`, `Software`, `DateTime`, and resolution tags reside on `TiffPage 0`.
-   * The agnostic loader MUST enumerate all pages and SubIFDs, select the plane with the largest pixel area (`width * height`), and inherit root-IFD ICC profile and scanner tags onto that plane whenever the selected plane lacks them.
-   * Normalize quirky scanner timestamp formats (e.g., Nikon Scan's dot-delimited `2015.08.05 19.40.44` → standard ISO/EXIF).
-4. **ICC Color Management:**
-   * All browser previews and VLM input images MUST be color-converted from the source's embedded ICC profile (if present) to sRGB via `Pillow.ImageCms` before 8-bit JPEG encoding so colors match accurately.
-   * 16-bit archival TIFF exports MUST preserve the original embedded ICC profile byte-for-byte.
-   * 8-bit sRGB viewing copies (JPEG/AVIF) MUST convert to sRGB via `ImageCms` and embed an sRGB ICC profile.
-5. **Single Shared Render Function (WYSIWYG Before/After):** The web UI's before/after preview endpoint and the 16-bit archival exporter MUST invoke the exact same pure-function `apply_recipe(img_float32, recipe)` pipeline so visual adjustments in the UI accurately reflect the exported master.
-6. **`1:N` Virtual Frame Data Model:** One `source_files` record maps to `N >= 1` `frames` records. Single-frame Coolscan/Epson scans produce 1 frame; multi-frame flatbed strips produce N independent virtual frames, each with its own normalized crop rectangle (`[0.0, 1.0]`), deskew angle, orientation (`0/90/180/270`), tonal recipe, date metadata, and approval status.
-7. **Loopback Security & Portability:** Bind web server exclusively to `127.0.0.1` with Host-header validation (`localhost`, `127.0.0.1`, `[::1]`). Store all mutable state inside a single portable `data/` directory (`data/catalog.db`, `data/previews/`, `data/runtime/`, `data/logs/`).
-8. **High-Core Hardware Scaling Without Thrashing:** Use `ProcessPoolExecutor` for CPU-bound ingestion and 16-bit export with configurable worker limits (default: `min(os.cpu_count() or 4, 16)` to maximize multi-core CPUs while keeping disk I/O balanced). Memory-map uncompressed TIFFs where supported by `tifffile`.
+## Verified Commands
 
-### Target Repository Layout
-```text
-scansieve/
-├── AGENTS.md
-├── MASTER_BUILD_PLAN.md
-├── README.md
-├── LICENSE
-├── THIRD_PARTY_LICENSES.md
-├── pyproject.toml
-├── run.bat
-├── run.sh
-├── docs/
-│   └── api.md
-├── src/
-│   └── scansieve/
-│       ├── __init__.py
-│       ├── cli.py
-│       ├── config.py
-│       ├── db/
-│       │   ├── schema.py
-│       │   └── repository.py
-│       ├── imaging/
-│       │   ├── loader.py          # Agnostic 16-bit NEF/TIFF + SubIFD + ICC loader
-│       │   ├── color.py           # LittleCMS2 ICC conversion + sRGB transforms
-│       │   ├── geometry.py        # Single-frame border crop, deskew, multi-frame splitter
-│       │   ├── detect.py          # B&W vs color, uninverted negative detection
-│       │   └── pipeline.py        # Shared float32 tonal/inversion/geometry engine
-│       ├── ai/
-│       │   ├── manifest.py        # Pinned llama-server & VLM GGUF release definitions
-│       │   ├── runtime.py         # Downloader, SHA256 verifier, llama-server supervisor
-│       │   └── analyzer.py        # Structured VLM orientation + quartz date OCR + roll disambiguation
-│       ├── export/
-│       │   ├── writer.py          # 16-bit TIFF (ZSTD/Deflate) + sRGB JPEG/AVIF writer
-│       │   ├── metadata.py        # ExifTool + pure-Python EXIF/TIFF provenance writer
-│       │   └── runner.py          # Parallel resumable export runner
-│       └── web/
-│           ├── app.py             # Stdlib ThreadingHTTPServer loopback server + Host validation
-│           ├── routes/
-│           └── static/            # Vanilla HTML/CSS/JS review UI
-└── tests/
-    ├── fixtures/                  # Synthetic SubIFD NEF-like TIFFs & multi-frame strips
-    └── ...
-```
+Run from the repository root. Use `.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on macOS/Linux; replace it with the corresponding `.venv\Scripts\scansieve.exe` / `.venv/bin/scansieve` for the console script. **Prerequisite:** the editable install must resolve `scansieve` to this checkout; a stale `.venv` pointing elsewhere makes `pytest` fail collection with `ModuleNotFoundError: scansieve` even though lint still runs.
 
-### Core SQLite Schema (Reference)
-* **`roots`**: `id`, `path` (unique), `label`, `is_online`, `created_at`, `last_scanned_at`
-* **`source_files`**: `id`, `root_id`, `rel_path`, `abs_path_norm`, `file_size`, `mtime_ns`, `sha256_head`, `status` (`active|offline|error`), `width`, `height`, `bit_depth`, `channels`, `has_ir_channel`, `icc_name`, `icc_bytes`, `scanner_make`, `scanner_model`, `scanner_software`, `scan_datetime`, `dpi_x`, `dpi_y`, `is_multiframe`, `preview_rel_path`, `error_message`
-* **`frames`**: `id`, `source_file_id`, `frame_index`, `crop_x`, `crop_y`, `crop_w`, `crop_h` (all normalized `0.0–1.0`), `deskew_deg`, `crop_confidence`, `rotation_deg` (`0|90|180|270`), `rotation_confidence`, `is_bw`, `is_uninverted_neg`, `recipe_json` (tonal & inversion parameters), `date_raw_text`, `date_iso`, `date_source` (`vlm|roll_propagated|manual|none`), `date_ambiguous`, `date_confidence`, `needs_review`, `review_reasons_json`, `status` (`pending|approved|rejected`), `vlm_notes`, `updated_at`
-* **`jobs`**: `id`, `job_type` (`scan|analyze_geometry|analyze_vlm|export`), `status`, `total_items`, `completed_items`, `failed_items`, `message`, `started_at`, `finished_at`
-* **`export_runs`** & **`export_items`**: Tracks every export destination, profile snapshot, per-frame output paths, status (`queued|done|failed`), error string, and retry count.
-* **`settings`**: Key-value JSON store for export templates, worker counts, AI runtime config, and default tonal recipes.
+| Area | Exact command (repo root) | Verified result / notes |
+| --- | --- | --- |
+| Setup | `python -m venv .venv` then `.venv\Scripts\python.exe -m pip install -e ".[test]"` (POSIX: `python3 -m venv .venv`; `.venv/bin/python -m pip install -e ".[test]"`) | From README/CI; rerun when the editable install points at another checkout. Use `.[release]` for PyInstaller; combine extras if both are needed. |
+| CLI smoke / run | `.venv\Scripts\python.exe -m scansieve.cli --help` (also `python -m scansieve --help`) | Exit `0`; `inspect`/`scan` pipeline examples are in `README.md`. |
+| Web UI startup | `.venv\Scripts\python.exe -m scansieve serve --port 8420 --no-ai --data-dir .agent/tmp/ui-audit` | Options from `scansieve/cli.py`; tests exercise an ephemeral loopback server, not this exact launch. UI target is `http://127.0.0.1:8420/` with no auth. Use isolated `--data-dir` and `--no-ai` for audits; `run.bat`/`run.sh` are user launchers that pass `--open` and use the repo `data/`. |
+| Lint (CI gate) | `.venv\Scripts\python.exe -m ruff check src tests` | Passed: `All checks passed!`. Rules selected in `pyproject.toml`: `E4`, `E7`, `E9`, `F`. CI invokes `ruff check src tests`. |
+| Tests (CI gate) | `.venv\Scripts\python.exe -m pytest -q` (POSIX: `.venv/bin/python -m pytest -q`) | `81 passed in 33.55s` against `src/` (refreshed 2026-12-19); because this checkout's inherited `.venv` was stale, the passing run set `PYTHONPATH` to this checkout's `src` (see `.agent/PROFILE.md`). CI runs `pytest -q` after editable setup. |
+| Format | `.venv\Scripts\python.exe -m ruff format --check src tests` | **No formatter gate is configured** (no `[tool.ruff.format]`, CI step, or pre-commit config). This read-only check currently exits `1`: 30 files would be reformatted, 12 are already formatted. Do not auto-format as part of a read-only audit. |
+| Build portable | `.venv\Scripts\python.exe scripts/build_release.py` (requires `pip install -e ".[release]"`) | Defined by the script and CI; not executed during profiling. Writes `release/ScanSieve` plus a platform archive; smoke-tests the frozen executable with `--help`. CI uses `python scripts/build_release.py`. |
+| Read-only dead-binding lint | `.venv\Scripts\python.exe -m ruff check --select F401,F811,F841 src tests` | Passed: `All checks passed!`. Covers unused imports/globals/variables only; **no whole-symbol dead-code scanner is configured/installed** (e.g. `vulture` is absent). |
+| Read-only environment consistency | `.venv\Scripts\python.exe -m pip check` | Passed: `No broken requirements found.` Checks installed metadata only, not advisories or cybersafety of versions. |
+| Optional ad-hoc security lint | `.venv\Scripts\python.exe -m ruff check --select S src` | Available in this `.venv` but **not configured and not a clean gate**: 36 findings in `src` across S608/S101/S310/S603/S103/S110. `bandit` and `pip-audit` are absent; an ad-hoc OSV query across all 30 installed direct + transitive packages returned 0 hits on 2026-12-19 (not a CI lockfile/advisory gate). |
+| JS syntax check (ad-hoc) | `node --check src/scansieve/web/static/api.js` (same for `canvas.js`, `app.js`) | Exit `0` (2026-12-19); `node` is installed on host, **not** configured in CI or required at runtime. |
 
-### Verification Commands (Repo Root)
-Run from the local `.venv` (`python -m venv .venv && .venv\Scripts\python.exe -m pip install -e ".[test]"`):
-* Tests: `.venv\Scripts\python.exe -m pytest -q`
-* Lint: `.venv\Scripts\python.exe -m ruff check src tests`
+**Guardrail boundary:** automated repo gates are ruff lint + pytest (CI) and the portable build on non-PR runs. No configured formatter, type checker, coverage threshold, pre-commit hooks, dependency-vulnerability scanner, frontend linter/typecheck/E2E suite, or real-hardware/exiftool/VLM integration gate was found. API tests use ephemeral loopback ports and `http.client`; for UI behavior use browser tooling against an isolated server and treat 1080p/1440p/4K layouts as the desktop review targets. Generated paths covered by `.gitignore` include `data/`, `build/`, `dist/`, `release/`, `.venv/`, caches, and egg-info; `.agent/` is excluded only in this clone's local `.git/info/exclude`, not in tracked `.gitignore`.
+
+## Do-Not-Touch Invariants
+
+Treat these as protected product/safety contracts and genuinely dynamic runtime code. **Alpha policy (2026-12-20): no backwards compatibility is required** for pre-v0.2.0 catalogs, undocumented aliases, unused facades, or REST quirks—prune dead code and legacy shims rather than accumulating compatibility cruft.
+
+1. **Read-only source handling and offline retention.** Never modify, rename, move, or delete original scan files. An unmounted/offline root marks the root record offline (`roots.is_online = 0`), excludes it from export, and preserves existing source records, frames, user edits, and dates; individual missing files under an online root mark those `source_files` rows `offline`. Deleting a catalog root removes DB/cache state only, never scans on disk.
+2. **16-bit math, ICC, and WYSIWYG parity.** Do not truncate full-resolution pixels to `uint8` for geometry, inversion, or tone work. Processing stays in normalized `float32` `[0.0, 1.0]` from native `uint16` (or `uint8` for 8-bit sources) and returns `uint16` for archival masters. Preview/VLM/UI render paths and the archival exporter share the same `apply_recipe`; previews and viewing copies convert source ICC to sRGB via Pillow `ImageCms` and embed sRGB, while 16-bit archival TIFF retains the original embedded ICC bytes.
+3. **Scanner-format compatibility.** Preserve the agnostic TIFF/NEF loader's enumeration of root pages/SubIFDs, largest-area plane selection (tie-break toward color, bit depth, channel count), and inheritance of missing ICC/Make/Model/Software/DateTime/DPI tags from the root IFD (including placeholder-resolution handling and Nikon dot-delimited timestamp normalization). Preserve RGBI/IR channel detection and RGB slicing, native-depth handling, and support for Nikon Scan, Epson, VueScan, and SilverFast TIFF quirks. Unsupported formats (e.g. 32-bit float, CMYK, gray+alpha) should fail explicitly rather than silently truncating or staying half-wired.
+4. **SQLite catalog and portable data format.** Keep the single `data/` state bundle and WAL mode (foreign keys on, `busy_timeout=30000`). Preserve the 1:N `source_files`→`frames` model, normalized crop coordinates, `rotation_deg ∈ {0,90,180,270}`, frame `status` (`pending|approved|rejected`), `date_source` (`vlm|roll_propagated|manual|none`), `recipe_json`/`FrameRecipe` shape, `settings` JSON, and export run/item snapshots. Incremental geometry must not overwrite manual virtual frames or edits. Legacy pre-v0.2.0 inline migrations in `init_schema()` (`vlm_analyzed_at`, `geometry_analyzed_at`, `jobs_v2`) are **not** protected and may be pruned.
+5. **Loopback security, export ledger, and metadata contracts.** Preserve loopback-only binding to `127.0.0.1` and the Host-header, loopback Origin/Sec-Fetch-Site, JSON content-type, framing, and request-size security gates. Keep `docs/api.md` accurate to the current REST API consumed by the bundled UI, but do **not** freeze buggy input coercion, status lies, or undocumented aliases for hypothetical external clients. Preserve `ExportProfile`/export run-item semantics (scope, folder modes, resumable retries, collision-safe `overwrite=False`, path sanitization), TIFF/EXIF/XMP provenance, the UTF-8 `exiftool` argfile protocol, and the pure-Python metadata fallback for hosts without `exiftool`.
+6. **Pinned AI manifest and external protocol.** Do not change `llama.cpp` release tag `b12780`, OS/arch/backend asset URLs, byte sizes, SHA256 pins, or model profile IDs (`lite`, `default`, `qwen3_8b`, `quality`, `ultra`) without verifying new assets. Keep download resume/hash verification, safe archive/symlink extraction, managed `llama-server` lifecycle/watchdog/cancellation, external OpenAI-compatible vision requests, URL-scheme validation/key redaction, and the `--no-ai`/disabled path.
+7. **Dynamic entry points, packaged assets, and active fallbacks.** Keep `scansieve.cli:main`, `src/scansieve/__main__.py`, the `__main__` guard in `cli.py`, `desktop.py`'s no-args launch, `scansieve.spec` hidden imports/`collect_all`/`collect_submodules`, `web/static/*.html|*.js|*.css` package data, and the pure-Python EXIF writer fallback (static dead-code tools may not see these callers). Do **not** let this invariant shield dead wrappers, unused package facades (`export/__init__.py`), dead CLI/URL aliases, or retired migrations.
+8. **Bounded parallel and resumable execution.** Keep `ProcessPoolExecutor` for CPU-bound scan preview generation, geometry analysis, and export, with configurable worker limits capped by both CPU (`min(os.process_cpu_count() or 4, 16)`) and a memory budget so large full-resolution batches do not exhaust RAM. Preserve stage-to-sibling-temp, atomic publish, and retry logic so completed export items are not re-exported and failed/queued items remain recoverable.
+
+## Repo-Specific Audit Focus
+
+1. **TIFF/NEF plane selection and metadata inheritance.** Check `imaging/loader.py` against synthetic cases modeled on `tests/test_loader.py`: largest-plane tie-breaks, root ICC/tag/DPI inheritance, RGBI/separate-IR handling, native dtype round-trip, and unsupported/non-standard TIFFs (including deferred gray+alpha, float, CMYK). Watch for silent 16→8 truncation or guessed DPI.
+2. **Image fidelity and color contracts.** Trace geometry, negative inversion, auto/manual tone, preview cache, VLM input, and `export/writer.py` through `float32`; verify full-res/proxy parity, shared `apply_recipe` call sites, `ImageCms` failure behavior, sRGB embeds for viewing copies, and byte-exact ICC retention in archival TIFFs. Flag any lossy interim cast or second, divergent render implementation.
+3. **SQLite migration and 1:N state integrity.** Exercise fresh and legacy catalogs, concurrent WAL connections, root offline/rescan/delete flows, manual virtual-frame edits, and incremental geometry. Check transaction boundaries, idempotence, cascading deletes, stale export/job/run status recovery, and that `settings`/`recipe_json`/normalized crops remain compatible with prior catalogs.
+4. **Export safety and provenance.** Audit `export/runner.py`, `writer.py`, `profile.py`, and `metadata.py` for traversal/Windows reserved-name/Unicode-path handling, overwrite=false collision naming, partial-failure atomicity, retry idempotency, default folder/scope behavior, and ExifTool-vs-fallback metadata parity. Ensure retries never duplicate completed outputs or touch source scans.
+5. **Loopback HTTP and local-filesystem attack surface.** Inspect `web/app.py`, `web/routes/api.py`, `web/fs.py`, `web/cache.py`, `web/jobs.py`, and `docs/api.md` for Host/origin/CSRF bypasses, body/framing limits, static-path escapes, `fs` browse/mkdir scope, external AI URL/key leaks, and API/UI schema drift. Confirm error paths do not leave locked jobs, stale thumbnails, or misleading success responses.
+6. **AI runtime integrity and process lifecycle.** Review the pinned manifest against `tests/test_ai_phase4.py`: checksum/size verification, `.zip`/`.tar.gz` extraction links and traversal, platform/backend matrix, proxy/endpoint URL handling, watchdog behavior during in-flight requests, cancellation, and orphan `llama-server` cleanup. Distinguish mocked/fake-server coverage from real weights/hardware behavior.
+7. **Vanilla JS/Canvas UI with no static JS checks.** Use browser verification on an ephemeral loopback server across 1080p/1440p/4K. Check async generation guards for inspector/canvas responses, debounced/target-captured recipe saves, modal-stack Escape isolation and global shortcut gating, crop/rotation coordinate mapping, DOM ids and API request/response field parity, and toolbar wrapping/occlusion; the only automated UI coverage is API-level `tests/test_web_server.py`.
+8. **Packaging, dependencies, and dead-code false positives.** Verify changes still work through `scansieve`, `python -m scansieve`, and the PyInstaller spec/portable build path. Treat console/module entry points, lazily loaded static assets, fallbacks, and migration code as live despite unused-looking references. Since dependency versions are lower bounds with no lockfile and CI uses Python 3.13, challenge upgrades and pruning with cross-platform test/build evidence instead of assuming installed versions or advisory safety.

@@ -5,7 +5,7 @@ ScanSieve exposes a local-only HTTP/1.1 REST API via Python's standard-library `
 ## Security Invariants
 - **Loopback Binding:** The server binds exclusively to `127.0.0.1`.
 - **Host-Header Validation:** Every request must include a loopback `Host` header (`127.0.0.1`, `localhost`, or `[::1]`, with optional `:port`). Non-loopback or missing `Host` headers are rejected with `403 Forbidden`.
-- **CSRF Protection:** State-changing `/api/*` requests (`POST`, `PATCH`, `PUT`, `DELETE`) enforce loopback+port `Origin` (when present), `Sec-Fetch-Site` (`same-origin` or `none`, when present), and `Content-Type: application/json` (`415 Unsupported Media Type` otherwise) for body-bearing requests.
+- **CSRF Protection:** State-changing `/api/*` requests (`POST`, `PATCH`, `DELETE`) enforce loopback+port `Origin` (when present), `Sec-Fetch-Site` (`same-origin` or `none`, when present), and `Content-Type: application/json` (`415 Unsupported Media Type` otherwise) for body-bearing requests. (`PUT` is not currently implemented on the HTTP handler.)
 - **Read-Only Sources:** No endpoint modifies, renames, moves, or deletes original scan files. All edits persist solely in `data/catalog.db` and cached previews in `data/previews/`.
 
 ---
@@ -94,24 +94,24 @@ Creates a single new subdirectory inside `parent_path` (`{"parent_path": "...", 
 Triggers a background geometry & state analysis job. Optional JSON body: `{"recompute": false, "force_split": false}`. Returns `202 Accepted`.
 
 #### `POST /api/jobs/analyze-ai`
-Triggers a background VLM orientation & quartz date OCR job across unanalyzed frames (or all frames with `{"reanalyze": true}`). Automatically starts managed `llama-server` when needed and shuts it down on completion. Returns `202 Accepted`.
+Triggers a background VLM orientation & quartz date OCR job across unanalyzed frames (or all frames with `{"reanalyze": true}`). Optional JSON fields: `endpoint_url`, `model_name`, `confidence_threshold`, `corner_zoom`. Automatically starts managed `llama-server` when needed and shuts it down on completion. Returns `202 Accepted`.
 
 ### AI Runtime & Settings
 
 #### `GET /api/ai/status`
-Returns detected hardware capabilities (`cuda`, `vulkan`, `metal`, `cpu`), installed runtime/model paths, persisted AI settings (with `has_external_api_key: bool` instead of the raw API key), manifest options, `unanalyzed_count`, and live `llama-server` status.
+Returns detected hardware capabilities (`cuda`, `vulkan`, `metal`, `cpu`), installed runtime/model paths, persisted AI settings (with `has_external_api_key: bool` instead of the raw API key), manifest options (`manifest`), `unanalyzed_count`, and live `llama-server` status.
 
 #### `POST /api/ai/settings`
-Validates and persists AI runtime configuration (`mode`: `managed|external|disabled`, `backend`, `model_profile`, `external_base_url` strictly `http://`/`https://`, `external_model`, `external_api_key` preserved when omitted, `confidence_threshold`, `corner_zoom`, `date_format`: `auto|YY_MM_DD|MM_DD_YY|DD_MM_YY`).
+Validates and persists AI runtime configuration (`mode`: `managed|external|disabled`, `backend`, `model_profile`, `external_base_url` strictly `http://`/`https://`, `external_model`, `external_api_key` preserved when omitted or `null`, `clear_external_api_key`: bool, `gpu_layers`, `ctx_size`, `parallel_slots`, `idle_timeout_s`, `setup_wizard_completed`, `confidence_threshold`, `corner_zoom`, `date_format`: `auto|YY_MM_DD|MM_DD_YY|DD_MM_YY`). Response matches `get_runtime_status()` without `manifest` or `unanalyzed_count`.
 
 #### `GET /api/crop/settings` & `POST /api/crop/settings`
-Reads or persists the default Inspector crop aspect ratio mode (`{"aspect_mode": "keep|free|3:2|4:3|..."}`).
+Reads or persists the default Inspector crop aspect ratio mode (`{"aspect_mode": "keep|free|source|3:2|2:3|4:3|3:4|6:7|1:1|16:9"}`).
 
 #### `POST /api/ai/download`
 Queues a background `ai_download` job downloading and SHA256-verifying the selected `llama-server` binary and VLM GGUF + `mmproj` into `data/runtime/`. Optional body: `{"backend": "auto", "model_profile": "default", "force": false}`. Returns `202 Accepted`.
 
 #### `GET /api/jobs`
-Lists recent jobs (newest first). Query params: `limit` (1–100, default `25`), `status` (optional).
+Lists recent jobs (newest first). Query params: `limit` (1–100, default `25`), `status` (optional). `active_count` reflects queued/running jobs within the returned `limit` slice.
 
 **Response `200 OK`:**
 ```json
@@ -137,21 +137,21 @@ Lists recent jobs (newest first). Query params: `limit` (1–100, default `25`),
 Returns a single job record (`404 Not Found` if missing).
 
 #### `POST /api/jobs/{id}/cancel`
-Requests cooperative cancellation of a queued or running background job (stops managed `llama-server` immediately for active `analyze_vlm` jobs so VRAM is freed without discarding already-analyzed frames). Returns `200 OK` with `{"job": ...}` (`404 Not Found` if missing).
+Requests cancellation of a queued or running background job. Currently, only `analyze_vlm` registers a live cooperative `cancel_event` (stopping managed `llama-server` immediately so VRAM is freed without discarding already-analyzed frames); other job types mark the DB record `cancelled` without interrupting the active worker (tracked under `AUD-036`/`AUD-021`). Returns `200 OK` with `{"job": ...}` (`404 Not Found` if missing).
 
 ---
 
 ### Frames & Catalog Queries
 
 #### `GET /api/summary`
-Returns smart-filter counts (`counts`) and aggregate catalog counts (`catalog`). Optional query params: `root_id`, `folder`.
+Returns smart-filter counts (`counts`), aggregate catalog counts (`catalog`), `unanalyzed_geometry`, and `crop_settings`. Optional query params: `root_id`, `folder`.
 
 #### `GET /api/frames`
 Returns paginated, filtered, sorted virtual frames.
 
 **Query Parameters:**
 - `root_id` (int)
-- `folder` (string; `""` or `"."` for root-level files)
+- `folder` (string; `""` or `"."` for root-level files, `"__all__"` for no folder filter)
 - `exact_folder` (`true|false`, default `false`)
 - `status` (`pending|approved|rejected`)
 - `needs_review` (`true|false|1|0`)
@@ -211,6 +211,7 @@ Updates any subset of frame properties non-destructively in SQLite and invalidat
   "date_source": "manual",
   "date_ambiguous": false,
   "status": "approved",
+  "needs_review": false,
   "clear_needs_review": true
 }
 ```
@@ -224,7 +225,8 @@ Applies a batch action across `frame_ids` or a folder scope (`root_id` + `folder
 - `action`: `"approve"` | `"reject"` | `"pending"` | `"clear_review"` | `"rotate"` | `"apply_recipe"` | `"propagate_date"` | `"assign_date"`
 - Target scope: `frame_ids: [1, 2, 3]` **or** `root_id` + `folder` (with optional `exact_folder`, default `true`)
 - Action parameters:
-  - `rotate`: `delta_deg` (`90`, `-90`, `180`, `270`) or `rotation_deg` (`0`, `90`, `180`, `270`)
+  - `approve` / `reject` / `pending`: optional `clear_needs_review` (bool; defaults to `true` for `approve`, `false` otherwise)
+  - `rotate`: `delta_deg` (any multiple of `90`, default `90`) or `rotation_deg` (`0`, `90`, `180`, `270`)
   - `apply_recipe`: `recipe` object or `source_frame_id`
   - `propagate_date` / `assign_date`: `date_iso` or `source_frame_id`, optional `date_source`, optional `only_undated` (bool)
 
@@ -267,7 +269,7 @@ Deletes a virtual frame box and re-numbers remaining sibling `frame_index` value
 ### Image Previews & Live Before/After Rendering
 
 #### `GET /api/frames/{id}/thumb`
-Returns a fast cached cropped, rotated, toned sRGB JPEG thumbnail (`max_edge=400`).
+Returns a fast cached cropped, rotated, toned sRGB JPEG thumbnail (`max_edge=400`). Passing `?v=` sets `Cache-Control: public, max-age=3600` (otherwise `no-cache`).
 
 #### `GET /api/frames/{id}/render`
 Renders a live color-managed sRGB JPEG directly from the 16-bit working proxy using `scansieve.imaging.pipeline`.
@@ -288,19 +290,19 @@ Returns the full uncropped color-managed sRGB JPEG preview for crop and multi-fr
 Returns persisted export defaults (`destination_path`, `profile`) and host export capabilities (`jpeg_supported`, `webp_supported`, `avif_supported`, `littlecms2_supported`, `exiftool_available`).
 
 #### `POST /api/export/settings`
-Validates and persists default `destination_path` and `ExportProfile` settings (`scope`, `export_masters`, `master_mode`, `master_compression`, `export_viewing`, `viewing_format`, `viewing_quality`, `viewing_max_edge`, `folder_organization` [`preserve|preserve_by_date|by_date|custom`], `dated_template`, `undated_template`, `omit_single_frame_suffix`, `overwrite`). Transient `selection` scopes are never persisted as defaults.
+Validates and persists default `destination_path` and `ExportProfile` settings (`scope`, `export_masters`, `master_mode`, `master_compression`, `export_viewing`, `viewing_format`, `viewing_quality`, `viewing_max_edge`, `folder_organization` [`preserve|preserve_by_date|by_date|custom`], `dated_template`, `undated_template`, `omit_single_frame_suffix`, `masters_subdir`, `viewing_subdir`, `overwrite`, `record_source_provenance`). Preset `folder_organization` values override custom templates unless `"custom"` is selected. Transient `selection` scopes are never persisted as defaults.
 
 #### `POST /api/export/preview`
-Plans collision-safe output paths without writing files and returns `{destination_path, total_frames, samples}` for live preview in the Export drawer.
+Plans collision-safe output paths without writing files. Accepts optional `frame_ids`, `root_id`, `folder`, and `limit` (1–25, default `8`), returning `{destination_path, total_frames, skipped_offline_count, warning, samples}` for live preview in the Export drawer.
 
 #### `POST /api/exports`
-Creates an `export_runs` record + queued `export_items` rows and dispatches a background parallel `ProcessPoolExecutor` export job. Returns `202 Accepted` with `{"run": ..., "job": ...}`.
+Creates an `export_runs` record + queued `export_items` rows and dispatches a background parallel `ProcessPoolExecutor` export job. Accepts optional `frame_ids`, `root_id`, `folder`, and `workers`. Returns `202 Accepted` with `{"run": ..., "job": ..., "skipped_offline_count": ..., "warning": ...}`.
 
 #### `GET /api/exports`
-Lists recent export runs (newest first).
+Lists recent export runs (newest first). Optional query param: `limit` (default `20`, clamped 1–100).
 
 #### `GET /api/exports/{id}`
 Returns export run detail and `items` (optional `?status=queued|done|failed` filter).
 
 #### `POST /api/exports/{id}/retry`
-Re-queues `failed` items in export run `{id}` without re-exporting already-completed (`done`) items and dispatches a background export job. Returns `202 Accepted`.
+Re-queues `failed` items (and also processes any `queued` items) in export run `{id}` without re-exporting already-completed (`done`) items and dispatches a background export job. Accepts optional `workers`. Returns `202 Accepted`.

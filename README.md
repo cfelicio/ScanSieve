@@ -27,7 +27,7 @@ Prebuilt standalone bundles for **Windows (`x64`)**, **macOS (`Apple Silicon arm
 
 ## Key Features
 
-- **Non-Destructive Source Handling:** ScanSieve is designed to treat your original `.NEF` / `.TIFF` scan files as read-only rather than modifying, renaming, moving, or deleting them. Unmounted or offline drives mark catalog records `offline` instead of purging edits.
+- **Non-Destructive Source Handling:** ScanSieve is designed to treat your original `.NEF` / `.TIFF` scan files as read-only rather than modifying, renaming, moving, or deleting them. Unmounted or offline drives mark the root `offline` (excluding it from export) while missing files under an online drive mark those file records `offline`, preserving all edits.
 - **16-Bit Processing End-to-End:** Pixel geometry (crop, deskew, rotation), negative inversion (`Dmin` film-base normalization), and tonal adjustments run in `float32` `[0.0, 1.0]` derived from native `uint16` and write back to `uint16` 16-bit TIFFs.
 - **Nikon Coolscan `.NEF` SubIFD + Root-IFD Inheritance:** Enumerates root pages and `SubIFDs`, selects the largest full-resolution 16-bit plane, strips extra infrared (`RGBI`) channels for processing, and inherits root-IFD ICC profiles (e.g. `Nikon Adobe RGB 4.0.0.3000`), scanner tags, DPI, and normalized dot-delimited timestamps (`2015.08.05 19.40.44`).
 - **LittleCMS2 Color Management:** Browser previews, VLM inputs, and viewing copies (`JPEG`, `AVIF`, `WebP`) convert from the source ICC profile to sRGB via `Pillow.ImageCms`; 16-bit archival TIFF masters retain the original embedded ICC profile bytes.
@@ -106,7 +106,7 @@ scansieve analyze-geometry
 scansieve ai download --backend auto --model default
 scansieve analyze-ai
 
-# 5. Open the interactive darkroom review UI on [http://127.0.0.1:8420](http://127.0.0.1:8420)
+# 5. Open the interactive darkroom review UI on http://127.0.0.1:8420
 scansieve serve --open
 
 # 6. Export 16-bit Adobe Deflate TIFF masters + sRGB JPEG viewing copies (preserves input folder structure by default)
