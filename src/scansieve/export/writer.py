@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,21 @@ def _staged_temp_path(dest: Path) -> Path:
     """Create a sibling temp path preserving the final extension (required by exiftool)."""
     suffix = dest.suffix or ".tmp"
     stem = dest.stem
-    return dest.with_name(f".{stem}.{os.getpid()}.tmp{suffix}")
+    return dest.with_name(f".{stem}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp{suffix}")
+
+
+def _try_reserve_exclusive(path: Path) -> bool:
+    """Atomically claim a non-existent destination file path across threads/processes."""
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        os.close(fd)
+        return True
+    except (FileExistsError, IsADirectoryError):
+        return False
+    except PermissionError:
+        if path.exists():
+            return False
+        raise
 
 
 def _stage_archival_master_tiff(
@@ -318,30 +333,85 @@ def export_frame_files(
                 exiftool_bin=exiftool_bin,
             )
 
-        # Commit both outputs atomically only after both succeed so a viewing-copy
-        # error never leaves an orphaned TIFF master on disk without its JPEG.
-        final_master_dest = master_dest
-        final_viewing_dest = viewing_dest
+        # Reserve destinations atomically for overwrite=False and back up any replaced
+        # master for overwrite=True so a failure on the second rename rolls back cleanly.
+        final_master_dest = master_dest if master_tmp is not None else None
+        final_viewing_dest = viewing_dest if viewing_tmp is not None else None
+        reserved_master = False
+        reserved_viewing = False
+        master_published = False
+        viewing_published = False
+        master_backup: Path | None = None
+
         if not profile.overwrite:
             suffix_idx = 2
-            while (
-                (final_master_dest is not None and final_master_dest.exists())
-                or (final_viewing_dest is not None and final_viewing_dest.exists())
-            ):
-                if master_dest is not None:
-                    final_master_dest = master_dest.with_name(
-                        f"{master_dest.stem}_{suffix_idx}{master_dest.suffix}"
-                    )
-                if viewing_dest is not None:
-                    final_viewing_dest = viewing_dest.with_name(
-                        f"{viewing_dest.stem}_{suffix_idx}{viewing_dest.suffix}"
-                    )
-                suffix_idx += 1
+            cand_master = final_master_dest
+            cand_viewing = final_viewing_dest
+            while True:
+                got_m = False
+                got_v = False
+                if cand_master is not None:
+                    got_m = _try_reserve_exclusive(cand_master)
+                    if not got_m:
+                        cand_master = master_dest.with_name(  # type: ignore[union-attr]
+                            f"{master_dest.stem}_{suffix_idx}{master_dest.suffix}"  # type: ignore[union-attr]
+                        )
+                        if final_viewing_dest is not None and viewing_dest is not None:
+                            cand_viewing = viewing_dest.with_name(
+                                f"{viewing_dest.stem}_{suffix_idx}{viewing_dest.suffix}"
+                            )
+                        suffix_idx += 1
+                        continue
+                if cand_viewing is not None:
+                    got_v = _try_reserve_exclusive(cand_viewing)
+                    if not got_v:
+                        if got_m and cand_master is not None:
+                            cand_master.unlink(missing_ok=True)
+                        cand_viewing = viewing_dest.with_name(  # type: ignore[union-attr]
+                            f"{viewing_dest.stem}_{suffix_idx}{viewing_dest.suffix}"  # type: ignore[union-attr]
+                        )
+                        if final_master_dest is not None and master_dest is not None:
+                            cand_master = master_dest.with_name(
+                                f"{master_dest.stem}_{suffix_idx}{master_dest.suffix}"
+                            )
+                        suffix_idx += 1
+                        continue
+                final_master_dest = cand_master
+                final_viewing_dest = cand_viewing
+                reserved_master = got_m
+                reserved_viewing = got_v
+                break
 
-        if master_tmp is not None and final_master_dest is not None:
-            master_tmp.replace(final_master_dest)
-        if viewing_tmp is not None and final_viewing_dest is not None:
-            viewing_tmp.replace(final_viewing_dest)
+        try:
+            if profile.overwrite and master_tmp is not None and final_master_dest is not None:
+                if viewing_tmp is not None and final_master_dest.is_file():
+                    master_backup = _staged_temp_path(final_master_dest)
+                    final_master_dest.replace(master_backup)
+
+            if master_tmp is not None and final_master_dest is not None:
+                master_tmp.replace(final_master_dest)
+                master_published = True
+                reserved_master = False
+
+            if viewing_tmp is not None and final_viewing_dest is not None:
+                viewing_tmp.replace(final_viewing_dest)
+                viewing_published = True
+                reserved_viewing = False
+        except BaseException:
+            if not viewing_published and final_master_dest is not None:
+                if master_backup is not None and master_backup.exists():
+                    try:
+                        master_backup.replace(final_master_dest)
+                    except OSError:
+                        pass
+                elif master_published or reserved_master:
+                    final_master_dest.unlink(missing_ok=True)
+            if not viewing_published and reserved_viewing and final_viewing_dest is not None:
+                final_viewing_dest.unlink(missing_ok=True)
+            raise
+        finally:
+            if master_backup is not None and master_backup.exists():
+                master_backup.unlink(missing_ok=True)
     finally:
         if master_tmp is not None and master_tmp.exists():
             master_tmp.unlink(missing_ok=True)

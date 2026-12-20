@@ -647,6 +647,109 @@ def test_atomic_export_no_orphaned_tiff_when_viewing_copy_fails(
     assert not list(out_dir.glob("*.tmp*"))
 
 
+def test_paired_export_rolls_back_master_when_second_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-026: Failing the second Path.replace must rollback new master or restore pre-existing one."""
+    from scansieve.export.metadata import FrameExportMetadata
+    from scansieve.export.writer import export_frame_files
+    from scansieve.imaging.geometry import FrameGeometry
+    from scansieve.imaging.pipeline import FrameRecipe
+
+    src_root = tmp_path / "scans"
+    src_root.mkdir()
+    src_path = src_root / "only.tif"
+    tifffile.imwrite(src_path, _make_bordered_u16(120, 96, seed=21), photometric="rgb", metadata=None)
+
+    # Case 1: overwrite=False with second replace raising -> zero orphans or placeholders
+    out_new = tmp_path / "out_new"
+    master_new = out_new / "only.tif"
+    viewing_new = out_new / "only.jpg"
+    orig_replace = Path.replace
+
+    def _fail_viewing_replace(self: Path, target: Path | str) -> Path:
+        if Path(target) == viewing_new:
+            raise PermissionError("simulated lock on viewing copy")
+        return orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _fail_viewing_replace)
+    with pytest.raises(PermissionError, match="simulated lock"):
+        export_frame_files(
+            source_path=src_path,
+            frame_geom=FrameGeometry(),
+            recipe=FrameRecipe(),
+            is_bw=False,
+            profile=ExportProfile(export_masters=True, export_viewing=True, overwrite=False),
+            meta=FrameExportMetadata(),
+            master_dest=master_new,
+            viewing_dest=viewing_new,
+            use_exiftool=False,
+        )
+    assert not master_new.exists()
+    assert not viewing_new.exists()
+    assert not list(out_new.glob("*.tmp*"))
+
+    # Case 2: overwrite=True with pre-existing master and obstructing viewing dir -> restore old master
+    monkeypatch.setattr(Path, "replace", orig_replace)
+    out_ov = tmp_path / "out_ov"
+    master_ov = out_ov / "only.tif"
+    viewing_ov = out_ov / "only.jpg"
+    viewing_ov.mkdir(parents=True)
+    master_ov.write_bytes(b"OLD_MASTER_BYTES")
+
+    with pytest.raises(PermissionError):
+        export_frame_files(
+            source_path=src_path,
+            frame_geom=FrameGeometry(),
+            recipe=FrameRecipe(),
+            is_bw=False,
+            profile=ExportProfile(export_masters=True, export_viewing=True, overwrite=True),
+            meta=FrameExportMetadata(),
+            master_dest=master_ov,
+            viewing_dest=viewing_ov,
+            use_exiftool=False,
+        )
+    assert master_ov.read_bytes() == b"OLD_MASTER_BYTES"
+    assert not list(out_ov.glob("*.tmp*"))
+
+
+def test_overwrite_false_concurrent_exports_produce_distinct_paths(tmp_path: Path) -> None:
+    """AUD-026: Concurrent overwrite=False writers must not clobber each other."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from scansieve.export.metadata import FrameExportMetadata
+    from scansieve.export.writer import export_frame_files
+    from scansieve.imaging.geometry import FrameGeometry
+    from scansieve.imaging.pipeline import FrameRecipe
+
+    src_path = tmp_path / "only.tif"
+    tifffile.imwrite(src_path, _make_bordered_u16(96, 80, seed=22), photometric="rgb", metadata=None)
+    out_dir = tmp_path / "concurrent_out"
+
+    def _run(_idx: int):
+        return export_frame_files(
+            source_path=src_path,
+            frame_geom=FrameGeometry(),
+            recipe=FrameRecipe(),
+            is_bw=False,
+            profile=ExportProfile(export_masters=True, export_viewing=True, overwrite=False),
+            meta=FrameExportMetadata(),
+            master_dest=out_dir / "only.tif",
+            viewing_dest=out_dir / "only.jpg",
+            use_exiftool=False,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        r1, r2 = list(pool.map(_run, [0, 1]))
+    assert r1.master_path is not None and r2.master_path is not None
+    assert r1.master_path != r2.master_path
+    assert r1.viewing_path is not None and r2.viewing_path is not None
+    assert r1.viewing_path != r2.viewing_path
+    assert r1.master_path.is_file() and r2.master_path.is_file()
+    assert r1.viewing_path.is_file() and r2.viewing_path.is_file()
+    assert not list(out_dir.glob("*.tmp*"))
+
+
 def test_exiftool_unicode_path_argfile_and_cleanup(tmp_path: Path) -> None:
     """AUD-013: Unicode paths use UTF-8 -@ argfile with -charset filename=utf8 and -- separator."""
     from scansieve.export.metadata import FrameExportMetadata, apply_exiftool_metadata
