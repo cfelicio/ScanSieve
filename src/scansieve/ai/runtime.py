@@ -55,11 +55,15 @@ def validate_http_url(url: str, *, allow_empty: bool = False) -> str:
         if allow_empty:
             return ""
         raise ValueError("Endpoint URL must not be empty")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in clean):
+        raise ValueError("Invalid endpoint URL: control characters and whitespace are not allowed")
     parsed = urllib.parse.urlparse(clean)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         raise ValueError(
             f"Invalid endpoint URL {clean!r}: only http:// and https:// URLs with a hostname are allowed"
         )
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Invalid endpoint URL: embedded credentials (user:pass@) are not allowed")
     return clean
 
 
@@ -328,6 +332,7 @@ def download_file_with_resume(
     force: bool = False,
 ) -> Path:
     """Download a file atomically via .part temp file with Range resume, retries, and SHA256 check."""
+    url = validate_http_url(url)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not force and dest_path.is_file():

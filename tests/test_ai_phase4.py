@@ -1104,7 +1104,7 @@ def test_external_ai_url_validation_bounded_reads_and_masked_api_key(
         def read(self, n: int = -1) -> bytes:
             return b"x" * (MAX_VLM_RESPONSE_BYTES + 1 if n < 0 else n)
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _HugeResp())
+    monkeypatch.setattr("scansieve.ai.analyzer._VLM_OPENER.open", lambda *_a, **_kw: _HugeResp())
     ok_ep = VisionEndpointConfig(base_url="http://127.0.0.1:9999/v1", model_name="m")
     with pytest.raises(RuntimeError, match="exceeded maximum allowed size"):
         _post_chat_completion(
@@ -1562,6 +1562,69 @@ def test_vlm_and_roll_date_reject_stale_mid_flight_manual_edits(tmp_path: Path) 
     assert after_fresh["rotation_deg"] == 180
     assert after_fresh["date_iso"] == "2024-01-02"
     assert after_fresh["date_source"] == "manual"
+
+
+def test_external_ai_key_isolation_redirect_guard_and_error_redaction(tmp_path: Path) -> None:
+    """AUD-035: Never leak external_api_key to override origins, redirects, or error text."""
+    import urllib.error
+    import urllib.request
+    from scansieve.ai.analyzer import (
+        _SafeVlmRedirectHandler,
+        _redact_error_text,
+        _resolve_endpoint_for_run,
+    )
+    from scansieve.ai.runtime import AiRuntimeSettings, validate_http_url
+    from scansieve.config import get_app_paths
+
+    paths = get_app_paths(tmp_path / "data")
+    settings = AiRuntimeSettings(
+        mode="external",
+        external_base_url="https://api.example.com/v1",
+        external_model="qwen-vl",
+        external_api_key="sk-super-secret-123",
+    )
+
+    # Different-origin override must NOT receive stored api_key
+    ep_other, _ = _resolve_endpoint_for_run(paths, settings, endpoint_url="https://evil.example.org/v1")
+    assert ep_other.api_key is None
+
+    # Same-origin override keeps stored api_key
+    ep_same, _ = _resolve_endpoint_for_run(paths, settings, endpoint_url="https://api.example.com/v2")
+    assert ep_same.api_key == "sk-super-secret-123"
+
+    # Redirect handler blocks HTTPS -> HTTP downgrade and strips Authorization cross-origin
+    handler = _SafeVlmRedirectHandler()
+    orig_req = urllib.request.Request(
+        "https://api.example.com/v1/chat/completions",
+        data=b"{}",
+        headers={"Authorization": "Bearer sk-super-secret-123"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError, match="downgrade"):
+        handler.redirect_request(orig_req, None, 302, "Found", {}, "http://api.example.com/v1/chat/completions")
+
+    with pytest.raises(urllib.error.HTTPError, match="unsafe redirect"):
+        handler.redirect_request(orig_req, None, 302, "Found", {}, "file:///etc/passwd")
+
+    redir = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://other.example.org/v1/chat")
+    assert redir is not None
+    assert "Authorization" not in redir.headers
+    assert "Authorization" not in redir.unredirected_hdrs
+
+    # Error redaction strips raw secret and Bearer/token patterns and caps length
+    noisy = "Auth failed: Bearer sk-abc999 and raw sk-super-secret-123 " + ("x" * 600)
+    redacted = _redact_error_text(noisy, "sk-super-secret-123", max_len=120)
+    assert "sk-super-secret-123" not in redacted
+    assert "sk-abc999" not in redacted
+    assert "[REDACTED]" in redacted
+    assert len(redacted) <= 123
+
+    # URL validator rejects userinfo@ and control chars
+    with pytest.raises(ValueError, match="credentials"):
+        validate_http_url("https://user:pass@api.example.com/v1")
+    with pytest.raises(ValueError, match="control"):
+        validate_http_url("https://api.example.com/v1\nX-Injected: 1")
+
 
 
 

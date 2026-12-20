@@ -11,6 +11,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from contextlib import nullcontext
@@ -542,6 +543,77 @@ def _strip_json_fences(raw_text: str) -> str:
 
 MAX_VLM_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_VLM_ERROR_BYTES = 64 * 1024
+_SECRET_KV_RE = re.compile(
+    r"(?i)(authorization\s*[:=]\s*bearer\s+|bearer\s+|(?:api[_-]?key|access[_-]?token|token)\s*[:=]\s*)([^\s\"',;&]+)"
+)
+
+
+def _url_origin(url: str) -> tuple[str, str, int] | None:
+    """Return normalized (scheme, hostname, port) origin tuple or None if invalid."""
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
+def _redact_error_text(text: str, secret: str | None = None, *, max_len: int = 400) -> str:
+    """Redact credentials/tokens and bound upstream error text before logging or persistence."""
+    cleaned = text
+    if secret:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    cleaned = _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}[REDACTED]", cleaned)
+    cleaned = re.sub(r"[\r\n\t]+", " ", cleaned).strip()
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len] + "..."
+    return cleaned
+
+
+class _SafeVlmRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block scheme downgrades/non-HTTP(S) redirects and strip Authorization cross-origin."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        try:
+            validated_new = validate_http_url(newurl)
+        except ValueError as exc:
+            raise urllib.error.HTTPError(
+                newurl, code, f"Blocked unsafe redirect target: {exc}", headers, fp
+            ) from exc
+        src_origin = _url_origin(req.full_url)
+        dst_origin = _url_origin(validated_new)
+        if src_origin is not None and dst_origin is not None:
+            if src_origin[0] == "https" and dst_origin[0] == "http":
+                raise urllib.error.HTTPError(
+                    validated_new, code, "Blocked HTTPS-to-HTTP redirect downgrade", headers, fp
+                )
+        redirected = super().redirect_request(req, fp, code, msg, headers, validated_new)
+        if redirected is not None and src_origin != dst_origin:
+            for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(hdr_map.keys()):
+                    if key.lower() == "authorization":
+                        hdr_map.pop(key, None)
+        return redirected
+
+
+_VLM_OPENER = urllib.request.build_opener(_SafeVlmRedirectHandler())
 
 
 def _post_chat_completion(
@@ -600,7 +672,7 @@ def _post_chat_completion(
         try:
             guard = supervisor.track_request() if supervisor is not None else nullcontext()
             with guard:
-                with urllib.request.urlopen(req, timeout=endpoint.timeout_s) as resp:
+                with _VLM_OPENER.open(req, timeout=endpoint.timeout_s) as resp:
                     raw_bytes = resp.read(MAX_VLM_RESPONSE_BYTES + 1)
             if len(raw_bytes) > MAX_VLM_RESPONSE_BYTES:
                 raise RuntimeError(
@@ -617,7 +689,11 @@ def _post_chat_completion(
                 raise ValueError("VLM response JSON was not an object")
             return parsed
         except urllib.error.HTTPError as http_err:
-            err_body = http_err.read(_MAX_VLM_ERROR_BYTES).decode("utf-8", errors="replace")
+            try:
+                err_raw = http_err.read(_MAX_VLM_ERROR_BYTES).decode("utf-8", errors="replace")
+            finally:
+                http_err.close()
+            err_body = _redact_error_text(err_raw, endpoint.api_key)
             if http_err.code == 400 and idx == 0:
                 last_err = RuntimeError(f"HTTP 400: {err_body}")
                 continue
@@ -626,7 +702,8 @@ def _post_chat_completion(
             last_err = exc
             if idx == 0:
                 continue
-            raise RuntimeError(f"VLM inference failed: {exc}") from exc
+            safe_msg = _redact_error_text(str(exc), endpoint.api_key)
+            raise RuntimeError(f"VLM inference failed: {safe_msg}") from exc
 
     raise RuntimeError(f"VLM inference failed: {last_err}")
 
@@ -1136,11 +1213,16 @@ def _resolve_endpoint_for_run(
 ) -> tuple[VisionEndpointConfig, LlamaServerManager | None]:
     """Resolve either an external endpoint or start/use managed LlamaServerManager."""
     if endpoint_url:
+        override_url = validate_http_url(endpoint_url.strip())
+        configured_origin = (
+            _url_origin(settings.external_base_url) if settings.external_base_url.strip() else None
+        )
+        same_origin = configured_origin is not None and _url_origin(override_url) == configured_origin
         return (
             VisionEndpointConfig(
-                base_url=endpoint_url.strip(),
+                base_url=override_url,
                 model_name=(model_name or settings.external_model or "vlm").strip(),
-                api_key=settings.external_api_key or None,
+                api_key=(settings.external_api_key or None) if same_origin else None,
                 is_managed=False,
             ),
             None,
