@@ -591,74 +591,124 @@ class CatalogRepository:
                 """
             ).fetchall()
 
+    def get_frame_revisions_for_sources(
+        self,
+        source_file_ids: Iterable[int],
+    ) -> dict[int, dict[int, int]]:
+        """Return {source_file_id: {frame_id: revision}} snapshots for optimistic geometry writes."""
+        ids = [int(sid) for sid in source_file_ids]
+        result: dict[int, dict[int, int]] = {sid: {} for sid in ids}
+        if not ids:
+            return result
+        placeholders = ",".join("?" for _ in ids)
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"SELECT id, source_file_id, revision FROM frames WHERE source_file_id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        for r in rows:
+            result.setdefault(int(r["source_file_id"]), {})[int(r["id"])] = int(r["revision"])
+        return result
+
     def apply_geometry_analysis(
         self,
         source_file_id: int,
         *,
         is_multiframe: bool,
         frames: list[FrameAnalysisPayload],
-    ) -> None:
-        """Persist 1:N frame geometry, state flags, and initial recipes transactionally."""
+        allow_overwrite_analyzed: bool = True,
+        expected_frame_revisions: dict[int, int] | None = None,
+    ) -> bool:
+        """Persist 1:N frame geometry, state flags, and initial recipes if source/frames are unchanged."""
         if not frames:
             raise ValueError("apply_geometry_analysis requires at least one frame")
         now = utc_now_iso()
         with self.connection() as conn:
-            conn.execute(
-                "UPDATE source_files SET is_multiframe = ?, geometry_analyzed_at = ? WHERE id = ?",
-                (1 if is_multiframe else 0, now, source_file_id),
-            )
-            for frame in frames:
-                reasons_json = json.dumps(list(frame.review_reasons))
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                sf_row = conn.execute(
+                    "SELECT status, geometry_analyzed_at FROM source_files WHERE id = ?",
+                    (source_file_id,),
+                ).fetchone()
+                if sf_row is None or str(sf_row["status"]) != "active":
+                    conn.rollback()
+                    return False
+                if not allow_overwrite_analyzed and sf_row["geometry_analyzed_at"] is not None:
+                    conn.rollback()
+                    return False
+                if expected_frame_revisions is not None:
+                    cur_rows = conn.execute(
+                        "SELECT id, revision FROM frames WHERE source_file_id = ?",
+                        (source_file_id,),
+                    ).fetchall()
+                    cur_map = {int(r["id"]): int(r["revision"]) for r in cur_rows}
+                    if cur_map != expected_frame_revisions:
+                        conn.rollback()
+                        return False
+
                 conn.execute(
-                    """
-                    INSERT INTO frames (
-                        source_file_id, frame_index, crop_x, crop_y, crop_w, crop_h,
-                        deskew_deg, crop_confidence, rotation_deg, rotation_confidence,
-                        is_bw, is_uninverted_neg, recipe_json, date_source,
-                        date_ambiguous, date_confidence, needs_review,
-                        review_reasons_json, status, updated_at
-                    ) VALUES (
-                        ?, ?, ?, ?, ?, ?,
-                        ?, ?, 0, 1.0,
-                        ?, ?, ?, 'none',
-                        0, 0.0, ?,
-                        ?, 'pending', ?
-                    )
-                    ON CONFLICT(source_file_id, frame_index) DO UPDATE SET
-                        crop_x = excluded.crop_x,
-                        crop_y = excluded.crop_y,
-                        crop_w = excluded.crop_w,
-                        crop_h = excluded.crop_h,
-                        deskew_deg = excluded.deskew_deg,
-                        crop_confidence = excluded.crop_confidence,
-                        is_bw = excluded.is_bw,
-                        is_uninverted_neg = excluded.is_uninverted_neg,
-                        recipe_json = excluded.recipe_json,
-                        needs_review = excluded.needs_review,
-                        review_reasons_json = excluded.review_reasons_json,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        source_file_id,
-                        frame.frame_index,
-                        frame.crop_x,
-                        frame.crop_y,
-                        frame.crop_w,
-                        frame.crop_h,
-                        frame.deskew_deg,
-                        frame.crop_confidence,
-                        1 if frame.is_bw else 0,
-                        1 if frame.is_uninverted_neg else 0,
-                        frame.recipe_json,
-                        1 if frame.needs_review else 0,
-                        reasons_json,
-                        now,
-                    ),
+                    "UPDATE source_files SET is_multiframe = ?, geometry_analyzed_at = ? WHERE id = ?",
+                    (1 if is_multiframe else 0, now, source_file_id),
                 )
-            conn.execute(
-                "DELETE FROM frames WHERE source_file_id = ? AND frame_index >= ?",
-                (source_file_id, len(frames)),
-            )
+                for frame in frames:
+                    reasons_json = json.dumps(list(frame.review_reasons))
+                    conn.execute(
+                        """
+                        INSERT INTO frames (
+                            source_file_id, frame_index, crop_x, crop_y, crop_w, crop_h,
+                            deskew_deg, crop_confidence, rotation_deg, rotation_confidence,
+                            is_bw, is_uninverted_neg, recipe_json, date_source,
+                            date_ambiguous, date_confidence, needs_review,
+                            review_reasons_json, status, updated_at, revision
+                        ) VALUES (
+                            ?, ?, ?, ?, ?, ?,
+                            ?, ?, 0, 1.0,
+                            ?, ?, ?, 'none',
+                            0, 0.0, ?,
+                            ?, 'pending', ?, 0
+                        )
+                        ON CONFLICT(source_file_id, frame_index) DO UPDATE SET
+                            crop_x = excluded.crop_x,
+                            crop_y = excluded.crop_y,
+                            crop_w = excluded.crop_w,
+                            crop_h = excluded.crop_h,
+                            deskew_deg = excluded.deskew_deg,
+                            crop_confidence = excluded.crop_confidence,
+                            is_bw = excluded.is_bw,
+                            is_uninverted_neg = excluded.is_uninverted_neg,
+                            recipe_json = excluded.recipe_json,
+                            needs_review = excluded.needs_review,
+                            review_reasons_json = excluded.review_reasons_json,
+                            updated_at = excluded.updated_at,
+                            revision = frames.revision + 1
+                        """,
+                        (
+                            source_file_id,
+                            frame.frame_index,
+                            frame.crop_x,
+                            frame.crop_y,
+                            frame.crop_w,
+                            frame.crop_h,
+                            frame.deskew_deg,
+                            frame.crop_confidence,
+                            1 if frame.is_bw else 0,
+                            1 if frame.is_uninverted_neg else 0,
+                            frame.recipe_json,
+                            1 if frame.needs_review else 0,
+                            reasons_json,
+                            now,
+                        ),
+                    )
+                conn.execute(
+                    "DELETE FROM frames WHERE source_file_id = ? AND frame_index >= ?",
+                    (source_file_id, len(frames)),
+                )
+                conn.commit()
+                return True
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
 
     def get_frame_with_source(self, frame_id: int) -> sqlite3.Row | None:
         """Fetch a frame row joined with its parent source_file metadata."""
@@ -1091,6 +1141,7 @@ class CatalogRepository:
 
         set_parts.append("updated_at = ?")
         params.append(utc_now_iso())
+        set_parts.append("revision = revision + 1")
         params.append(frame_id)
 
         with self.connection() as conn:
@@ -1165,7 +1216,7 @@ class CatalogRepository:
 
         now = utc_now_iso()
         placeholders = ",".join("?" for _ in target_ids)
-        set_parts: list[str] = ["updated_at = ?"]
+        set_parts: list[str] = ["updated_at = ?", "revision = revision + 1"]
         params: list[Any] = [now]
         extra_where = ""
 
@@ -1315,7 +1366,7 @@ class CatalogRepository:
                 conn.execute("UPDATE frames SET frame_index = ? WHERE id = ?", (tmp_idx, int(r["id"])))
             for new_idx, r in enumerate(remaining):
                 conn.execute(
-                    "UPDATE frames SET frame_index = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE frames SET frame_index = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
                     (new_idx, now, int(r["id"])),
                 )
 
@@ -1382,7 +1433,7 @@ class CatalogRepository:
                        f.date_raw_text, f.date_iso, f.date_source,
                        f.date_ambiguous, f.date_confidence,
                        f.needs_review, f.review_reasons_json,
-                       f.vlm_notes, f.vlm_analyzed_at,
+                       f.vlm_notes, f.vlm_analyzed_at, f.revision,
                        sf.root_id, sf.rel_path
                 FROM frames f
                 JOIN source_files sf ON sf.id = f.source_file_id
@@ -1409,12 +1460,37 @@ class CatalogRepository:
         needs_review: bool,
         review_reasons: list[str] | tuple[str, ...],
         vlm_notes: str | None,
-    ) -> None:
-        """Persist VLM orientation, date OCR, and review metadata for one frame."""
+        expected_revision: int | None = None,
+        preserve_manual_date: bool = True,
+    ) -> bool:
+        """Persist VLM orientation, date OCR, and review metadata if frame revision is unchanged."""
         now = utc_now_iso()
-        with self.connection() as conn:
-            conn.execute(
+        where_sql = "id = ?"
+        where_params: list[Any] = [frame_id]
+        if expected_revision is not None:
+            where_sql += " AND revision = ?"
+            where_params.append(expected_revision)
+
+        if preserve_manual_date:
+            sql = f"""
+                UPDATE frames
+                SET rotation_deg = ?,
+                    rotation_confidence = ?,
+                    date_raw_text = CASE WHEN date_source = 'manual' THEN date_raw_text ELSE ? END,
+                    date_iso = CASE WHEN date_source = 'manual' THEN date_iso ELSE ? END,
+                    date_source = CASE WHEN date_source = 'manual' THEN date_source ELSE ? END,
+                    date_ambiguous = CASE WHEN date_source = 'manual' THEN date_ambiguous ELSE ? END,
+                    date_confidence = CASE WHEN date_source = 'manual' THEN date_confidence ELSE ? END,
+                    needs_review = ?,
+                    review_reasons_json = ?,
+                    vlm_notes = ?,
+                    vlm_analyzed_at = ?,
+                    updated_at = ?,
+                    revision = revision + 1
+                WHERE {where_sql}
                 """
+        else:
+            sql = f"""
                 UPDATE frames
                 SET rotation_deg = ?,
                     rotation_confidence = ?,
@@ -1427,9 +1503,13 @@ class CatalogRepository:
                     review_reasons_json = ?,
                     vlm_notes = ?,
                     vlm_analyzed_at = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
+                    updated_at = ?,
+                    revision = revision + 1
+                WHERE {where_sql}
+                """
+        with self.connection() as conn:
+            cur = conn.execute(
+                sql,
                 (
                     int(rotation_deg) % 360,
                     float(rotation_confidence),
@@ -1443,9 +1523,10 @@ class CatalogRepository:
                     vlm_notes,
                     now,
                     now,
-                    frame_id,
+                    *where_params,
                 ),
             )
+            return cur.rowcount > 0
 
     def update_frame_roll_date(
         self,
@@ -1457,17 +1538,25 @@ class CatalogRepository:
         needs_review: bool,
         review_reasons: list[str] | tuple[str, ...],
         vlm_notes: str | None = None,
-    ) -> None:
-        """Update date disambiguation fields on a frame after roll-level pass."""
+        expected_revision: int | None = None,
+    ) -> bool:
+        """Update date disambiguation fields if frame is unchanged and not manually dated."""
         now = utc_now_iso()
+        where_sql = "id = ? AND date_source != 'manual'"
+        where_params: list[Any] = [frame_id]
+        if expected_revision is not None:
+            where_sql += " AND revision = ?"
+            where_params.append(expected_revision)
+
         with self.connection() as conn:
             if vlm_notes is not None:
-                conn.execute(
-                    """
+                cur = conn.execute(
+                    f"""
                     UPDATE frames
                     SET date_iso = ?, date_source = ?, date_ambiguous = ?,
-                        needs_review = ?, review_reasons_json = ?, vlm_notes = ?, updated_at = ?
-                    WHERE id = ?
+                        needs_review = ?, review_reasons_json = ?, vlm_notes = ?,
+                        updated_at = ?, revision = revision + 1
+                    WHERE {where_sql}
                     """,
                     (
                         date_iso,
@@ -1477,16 +1566,17 @@ class CatalogRepository:
                         json.dumps(list(review_reasons)),
                         vlm_notes,
                         now,
-                        frame_id,
+                        *where_params,
                     ),
                 )
             else:
-                conn.execute(
-                    """
+                cur = conn.execute(
+                    f"""
                     UPDATE frames
                     SET date_iso = ?, date_source = ?, date_ambiguous = ?,
-                        needs_review = ?, review_reasons_json = ?, updated_at = ?
-                    WHERE id = ?
+                        needs_review = ?, review_reasons_json = ?,
+                        updated_at = ?, revision = revision + 1
+                    WHERE {where_sql}
                     """,
                     (
                         date_iso,
@@ -1495,9 +1585,10 @@ class CatalogRepository:
                         1 if needs_review else 0,
                         json.dumps(list(review_reasons)),
                         now,
-                        frame_id,
+                        *where_params,
                     ),
                 )
+            return cur.rowcount > 0
 
     def _build_export_where(
         self,

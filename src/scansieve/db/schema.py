@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS frames (
     vlm_notes TEXT,
     vlm_analyzed_at TEXT,
     updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
     UNIQUE(source_file_id, frame_index)
 );
 

@@ -124,6 +124,7 @@ def analyze_catalog_geometry(
     status_summary = repo.get_status_summary()
     total_active = int(status_summary["source_files"]["active"])
     rows = repo.list_sources_for_geometry(recompute=recompute)
+    revisions_by_source = repo.get_frame_revisions_for_sources([int(r["id"]) for r in rows])
     skipped = max(0, total_active - len(rows))
 
     if job_id is None:
@@ -174,7 +175,7 @@ def analyze_catalog_geometry(
             processed = 0
 
             def _record_geom(res: _GeometryWorkerResult) -> None:
-                nonlocal analyzed, multiframe_sources, total_frames_written
+                nonlocal analyzed, skipped, multiframe_sources, total_frames_written
                 nonlocal bw_frames, uninverted_frames, needs_review_frames
                 nonlocal errors, processed, last_ui_update
                 processed += 1
@@ -186,22 +187,28 @@ def analyze_catalog_geometry(
                     if len(error_samples) < 5:
                         error_samples.append(err_entry)
                 else:
-                    repo.apply_geometry_analysis(
+                    applied = repo.apply_geometry_analysis(
                         res.source_file_id,
                         is_multiframe=res.is_multiframe,
                         frames=res.frames,
+                        allow_overwrite_analyzed=recompute,
+                        expected_frame_revisions=revisions_by_source.get(res.source_file_id, {}),
                     )
-                    analyzed += 1
-                    if res.is_multiframe:
-                        multiframe_sources += 1
-                    total_frames_written += len(res.frames)
-                    for fr in res.frames:
-                        if fr.is_bw:
-                            bw_frames += 1
-                        if fr.is_uninverted_neg:
-                            uninverted_frames += 1
-                        if fr.needs_review:
-                            needs_review_frames += 1
+                    if not applied:
+                        skipped += 1
+                        logger.info("Skipped stale geometry write for %s (modified mid-job)", src_label)
+                    else:
+                        analyzed += 1
+                        if res.is_multiframe:
+                            multiframe_sources += 1
+                        total_frames_written += len(res.frames)
+                        for fr in res.frames:
+                            if fr.is_bw:
+                                bw_frames += 1
+                            if fr.is_uninverted_neg:
+                                uninverted_frames += 1
+                            if fr.needs_review:
+                                needs_review_frames += 1
 
                 now_m = time.monotonic()
                 if processed == total_tasks or (now_m - last_ui_update) >= 0.4:

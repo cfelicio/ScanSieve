@@ -1108,8 +1108,9 @@ def disambiguate_roll_dates(
                         "vlm_notes": row["vlm_notes"],
                     }
 
+        revs_by_id = {int(r["id"]): int(r["revision"]) for r in folder_rows}
         for fid, upd in pending_updates.items():
-            repo.update_frame_roll_date(
+            updated = repo.update_frame_roll_date(
                 fid,
                 date_iso=upd["date_iso"],
                 date_source=upd["date_source"],
@@ -1117,7 +1118,10 @@ def disambiguate_roll_dates(
                 needs_review=upd["needs_review"],
                 review_reasons=upd["review_reasons"],
                 vlm_notes=upd.get("vlm_notes"),
+                expected_revision=revs_by_id.get(fid),
             )
+            if not updated and not upd["date_ambiguous"]:
+                resolved_count = max(0, resolved_count - 1)
 
     return resolved_count
 
@@ -1321,7 +1325,14 @@ def analyze_catalog_vlm(
                     if managed_mgr is not None:
                         managed_mgr.touch()
 
-                    repo.apply_vlm_frame_result(fid, **upd)
+                    applied = repo.apply_vlm_frame_result(
+                        fid,
+                        expected_revision=int(row["revision"]),
+                        **upd,
+                    )
+                    if not applied:
+                        logger.info("Skipped stale VLM write for %s (frame modified mid-job)", rel_path)
+                        continue
                     (app_paths.thumbs_dir / f"frame_{fid}.jpg").unlink(missing_ok=True)
                     try:
                         app_paths.logs_dir.mkdir(parents=True, exist_ok=True)

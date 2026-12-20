@@ -1475,5 +1475,95 @@ def test_preferred_date_format_resolves_space_padded_and_ambiguous_stamps() -> N
     assert ambig_auto is True
 
 
+def test_vlm_and_roll_date_reject_stale_mid_flight_manual_edits(tmp_path: Path) -> None:
+    """AUD-024: VLM and roll-date SQL guards must preserve mid-flight and pre-existing manual edits."""
+    from scansieve.db.repository import CatalogRepository, SourceIngestPayload
+
+    repo = CatalogRepository(tmp_path / "catalog.db")
+    rid = repo.upsert_root(tmp_path)
+    sf_id = repo.upsert_source_and_ensure_frame(
+        SourceIngestPayload(
+            root_id=rid,
+            rel_path="01.tif",
+            abs_path_norm=str(tmp_path / "01.tif"),
+            file_size=10,
+            mtime_ns=1,
+            sha256_head="abc",
+            status="active",
+            width=100,
+            height=100,
+            bit_depth=16,
+            channels=3,
+        )
+    )
+    assert sf_id > 0
+    row = repo.list_frames_for_vlm(reanalyze=False)[0]
+    fid = int(row["id"])
+    snap_rev = int(row["revision"])
+
+    # Simulate manual edit after snapshot capture
+    repo.update_frame(fid, {"rotation_deg": 90, "date_iso": "2024-01-02", "date_source": "manual"})
+    applied_stale = repo.apply_vlm_frame_result(
+        fid,
+        rotation_deg=270,
+        rotation_confidence=0.9,
+        date_raw_text="98 07 24",
+        date_iso="1998-07-24",
+        date_source="vlm",
+        date_ambiguous=False,
+        date_confidence=0.9,
+        needs_review=False,
+        review_reasons=[],
+        vlm_notes="stale",
+        expected_revision=snap_rev,
+    )
+    assert applied_stale is False
+    after = repo.get_frame_detail(fid)
+    assert after is not None
+    assert after["rotation_deg"] == 90
+    assert after["date_iso"] == "2024-01-02"
+    assert after["date_source"] == "manual"
+
+    # Roll-date pass must never overwrite manual date even without expected_revision
+    assert (
+        repo.update_frame_roll_date(
+            fid,
+            date_iso="1999-05-06",
+            date_source="roll_propagated",
+            date_ambiguous=False,
+            needs_review=False,
+            review_reasons=[],
+        )
+        is False
+    )
+    assert repo.get_frame_detail(fid)["date_iso"] == "2024-01-02"
+
+    # Fresh revision re-analyze still preserves pre-existing manual date while allowing rotation update
+    fresh_rev = int(repo.list_frames_for_vlm(reanalyze=True)[0]["revision"])
+    assert (
+        repo.apply_vlm_frame_result(
+            fid,
+            rotation_deg=180,
+            rotation_confidence=0.95,
+            date_raw_text="98 07 24",
+            date_iso="1998-07-24",
+            date_source="vlm",
+            date_ambiguous=False,
+            date_confidence=0.9,
+            needs_review=False,
+            review_reasons=[],
+            vlm_notes="fresh",
+            expected_revision=fresh_rev,
+        )
+        is True
+    )
+    after_fresh = repo.get_frame_detail(fid)
+    assert after_fresh is not None
+    assert after_fresh["rotation_deg"] == 180
+    assert after_fresh["date_iso"] == "2024-01-02"
+    assert after_fresh["date_source"] == "manual"
+
+
+
 
 

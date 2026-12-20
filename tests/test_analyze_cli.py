@@ -253,3 +253,62 @@ def test_analyze_geometry_all_failed_marks_job_failed_with_error(tmp_path: Path,
     assert job["status"] == "failed"
     assert "SimulatedCorruptError" in (job["message"] or "")
 
+
+def test_geometry_rejects_stale_writes_and_deleted_source_mid_flight(tmp_path: Path, monkeypatch) -> None:
+    """AUD-024: Mid-flight manual edits, virtual frames, or deletions must not be clobbered."""
+    from scansieve.config import get_app_paths
+    from scansieve.db.repository import CatalogRepository
+    from scansieve.db.scanner import scan_root
+    from scansieve.imaging.analyze import _analyze_source_worker, analyze_catalog_geometry
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    for name in ("edit_me.tif", "add_vf.tif", "delete_me.tif"):
+        tifffile.imwrite(
+            scans_dir / name,
+            np.full((120, 160, 3), 30000, dtype=np.uint16),
+            photometric="rgb",
+            metadata=None,
+        )
+    paths = get_app_paths(tmp_path / "data")
+    scan_root(scans_dir, paths=paths, workers=1)
+    repo = CatalogRepository(paths.db_path)
+
+    frames_by_name = {f["filename"]: f for f in repo.list_frames(per_page=20)[0]}
+    edit_fid = frames_by_name["edit_me.tif"]["id"]
+    add_sf_id = frames_by_name["add_vf.tif"]["source_file_id"]
+    del_root_id = frames_by_name["delete_me.tif"]["root_id"]
+    del_sf_id = frames_by_name["delete_me.tif"]["source_file_id"]
+
+    # Intercept worker to simulate concurrent user edits after snapshot capture.
+    created_vf_id: list[int] = []
+
+    def _racing_worker(task):
+        res = _analyze_source_worker(task)
+        if task.abs_path.name == "edit_me.tif":
+            repo.update_frame(
+                edit_fid,
+                {"crop_x": 0.42, "crop_y": 0.12, "crop_w": 0.50, "crop_h": 0.50, "deskew_deg": 2.5},
+            )
+        elif task.abs_path.name == "add_vf.tif":
+            vf = repo.add_virtual_frame(add_sf_id, crop_x=0.5, crop_y=0.0, crop_w=0.5, crop_h=1.0)
+            created_vf_id.append(int(vf["id"]))
+        elif task.abs_path.name == "delete_me.tif":
+            with repo.connection() as conn:
+                conn.execute("DELETE FROM source_files WHERE id = ?", (del_sf_id,))
+        return res
+
+    monkeypatch.setattr("scansieve.imaging.analyze._analyze_source_worker", _racing_worker)
+    summary = analyze_catalog_geometry(paths=paths, workers=1, recompute=False)
+    assert summary.errors == 0
+    assert summary.analyzed == 0
+    assert summary.skipped == 3
+    assert del_root_id > 0
+
+    edited = repo.get_frame_detail(edit_fid)
+    assert edited is not None
+    assert abs(edited["crop_x"] - 0.42) < 1e-6
+    assert abs(edited["deskew_deg"] - 2.5) < 1e-6
+    assert created_vf_id and repo.get_frame_detail(created_vf_id[0]) is not None
+
+
