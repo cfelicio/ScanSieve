@@ -1820,6 +1820,15 @@ class CatalogRepository:
             ).fetchone()
             return int(queued_row["c"] if queued_row is not None else 0)
 
+    def count_export_items(self, run_id: int) -> int:
+        """Return total number of export_items rows for a run without loading image blobs."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM export_items WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        return int(row["c"] if row is not None else 0)
+
     def get_export_task_records(
         self,
         run_id: int,
@@ -1837,7 +1846,9 @@ class CatalogRepository:
                        f.frame_index, f.crop_x, f.crop_y, f.crop_w, f.crop_h,
                        f.deskew_deg, f.crop_confidence, f.rotation_deg,
                        f.is_bw, f.recipe_json, f.date_iso,
-                       sf.rel_path, sf.abs_path_norm, sf.icc_bytes,
+                       sf.rel_path, sf.abs_path_norm,
+                       sf.width AS source_width, sf.height AS source_height,
+                       sf.bit_depth, sf.channels,
                        sf.scanner_make, sf.scanner_model, sf.scanner_software,
                        sf.scan_datetime, sf.dpi_x, sf.dpi_y, sf.is_multiframe,
                        (SELECT COUNT(*) FROM frames f2 WHERE f2.source_file_id = f.source_file_id) AS frame_count

@@ -85,13 +85,17 @@ def apply_geometry_f32(img_f32: np.ndarray, frame_geom: FrameGeometry) -> np.nda
 
     deskew = float(frame_geom.deskew_deg)
     if abs(deskew) > 1e-4:
-        # Rotate a padded ROI around the crop center so real surrounding pixels fill the
-        # rotated corners when available, with BORDER_REPLICATE fallback at source edges.
-        pad = int(math.ceil(0.5 * math.hypot(cw, ch))) + 4
-        rx0 = max(0, x0 - pad)
-        ry0 = max(0, y0 - pad)
-        rx1 = min(w, x1 + pad)
-        ry1 = min(h, y1 + pad)
+        # Rotate a tight padded ROI around the crop center computed from rotation geometry
+        # so surrounding pixels fill rotated corners without allocating the whole full-res image.
+        rad = abs(math.radians(deskew))
+        cos_a = math.cos(rad)
+        sin_a = math.sin(rad)
+        pad_x = max(2, int(math.ceil(0.5 * (cw * (cos_a - 1.0) + ch * sin_a))) + 4)
+        pad_y = max(2, int(math.ceil(0.5 * (ch * (cos_a - 1.0) + cw * sin_a))) + 4)
+        rx0 = max(0, x0 - pad_x)
+        ry0 = max(0, y0 - pad_y)
+        rx1 = min(w, x1 + pad_x)
+        ry1 = min(h, y1 + pad_y)
         roi = img_f32[ry0:ry1, rx0:rx1]
 
         center_in_roi = ((x0 + cw * 0.5) - rx0, (y0 + ch * 0.5) - ry0)

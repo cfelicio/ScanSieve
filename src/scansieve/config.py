@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 from dataclasses import dataclass
@@ -16,11 +17,96 @@ THUMB_MAX_EDGE = 400
 THUMB_JPEG_QUALITY = 84
 DEFAULT_SERVER_HOST = "127.0.0.1"
 DEFAULT_SERVER_PORT = 8420
+_FALLBACK_RAM_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB conservative fallback
+_MIN_TASK_MEM_BYTES = 64 * 1024 * 1024  # 64 MiB floor per worker
 
 
 def default_worker_count() -> int:
     """Return bounded worker count for high-core CPUs without thrashing disk I/O."""
-    return min(os.cpu_count() or 4, 16)
+    cpu_fn = getattr(os, "process_cpu_count", None) or os.cpu_count
+    return min(cpu_fn() or 4, 16)
+
+
+def get_total_system_memory_bytes() -> int:
+    """Return total physical RAM in bytes, or a conservative fallback if unavailable."""
+    try:
+        if os.name == "nt":
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return int(stat.ullTotalPhys)
+        elif hasattr(os, "sysconf") and "SC_PHYS_PAGES" in os.sysconf_names and "SC_PAGE_SIZE" in os.sysconf_names:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if pages > 0 and page_size > 0:
+                return int(pages * page_size)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return _FALLBACK_RAM_BYTES
+
+
+def get_worker_memory_budget_bytes() -> int:
+    """Return memory budget for parallel image workers (env override or ~50% of RAM)."""
+    env_mb = os.environ.get("SCANSIEVE_MEMORY_BUDGET_MB", "").strip()
+    if env_mb:
+        try:
+            mb = int(env_mb)
+            if mb >= 128:
+                return mb * 1024 * 1024
+        except ValueError:
+            pass
+    return max(512 * 1024 * 1024, get_total_system_memory_bytes() // 2)
+
+
+def estimate_image_worker_bytes(
+    width: int | None,
+    height: int | None,
+    *,
+    bit_depth: int | None = 16,
+    channels: int | None = 3,
+    stage: str = "export",
+) -> int:
+    """Estimate peak working-set RAM for one worker processing an image of given dimensions."""
+    w = max(1, int(width or 2000))
+    h = max(1, int(height or 2000))
+    ch = max(1, int(channels or 3))
+    bytes_per_sample = 2 if (bit_depth or 16) > 8 else 1
+    raw_bytes = w * h * ch * bytes_per_sample
+    # Multiplier covers decoded array + float32 working copy + geometry/recipe/staging buffers
+    if stage == "export":
+        f32_bytes = w * h * 3 * 4
+        est = raw_bytes + 3 * f32_bytes + _MIN_TASK_MEM_BYTES
+    elif stage == "scan":
+        est = 3 * raw_bytes + _MIN_TASK_MEM_BYTES
+    else:  # geometry
+        est = 2 * raw_bytes + _MIN_TASK_MEM_BYTES
+    return max(_MIN_TASK_MEM_BYTES, int(est))
+
+
+def cap_workers_for_memory(
+    requested_workers: int,
+    per_task_bytes: int,
+    *,
+    budget_bytes: int | None = None,
+) -> int:
+    """Clamp worker count to fit within the configured memory budget (always >= 1)."""
+    req = max(1, int(requested_workers))
+    budget = get_worker_memory_budget_bytes() if budget_bytes is None else max(_MIN_TASK_MEM_BYTES, int(budget_bytes))
+    est = max(_MIN_TASK_MEM_BYTES, int(per_task_bytes))
+    return max(1, min(req, budget // est))
 
 
 @dataclass(frozen=True, slots=True)

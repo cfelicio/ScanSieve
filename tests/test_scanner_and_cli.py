@@ -210,3 +210,30 @@ def test_init_schema_closes_connection_cleanly(tmp_path: Path) -> None:
     db_path.unlink()
     assert not db_path.exists()
 
+
+def test_memory_worker_cap_and_tight_deskew_padding() -> None:
+    """AUD-025: Memory budget clamps large-image fan-out while small images stay parallel."""
+    from scansieve.config import cap_workers_for_memory, estimate_image_worker_bytes
+    from scansieve.imaging.geometry import FrameGeometry
+    from scansieve.imaging.pipeline import apply_geometry_f32
+
+    huge_est = estimate_image_worker_bytes(6000, 4000, bit_depth=16, channels=3, stage="export")
+    tiny_est = estimate_image_worker_bytes(600, 400, bit_depth=16, channels=3, stage="export")
+    assert huge_est > tiny_est
+
+    # 2 GiB budget should clamp 16 huge export workers well below 16, while allowing small jobs
+    budget = 2 * 1024 * 1024 * 1024
+    capped_huge = cap_workers_for_memory(16, huge_est, budget_bytes=budget)
+    assert 1 <= capped_huge < 16
+    assert cap_workers_for_memory(16, tiny_est, budget_bytes=budget) == 16
+    assert cap_workers_for_memory(16, huge_est, budget_bytes=64 * 1024 * 1024) == 1
+
+    # Deskew with small tilt must still return exact crop shape cleanly
+    img = np.full((200, 300, 3), 0.5, dtype=np.float32)
+    out = apply_geometry_f32(
+        img,
+        FrameGeometry(crop_x=0.1, crop_y=0.1, crop_w=0.8, crop_h=0.8, deskew_deg=0.5),
+    )
+    assert out.shape == (160, 240, 3) and out.dtype == np.float32
+
+

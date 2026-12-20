@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import os
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scansieve.config import AppPaths, default_worker_count, get_app_paths
+from scansieve.config import (
+    AppPaths,
+    cap_workers_for_memory,
+    default_worker_count,
+    estimate_image_worker_bytes,
+    get_app_paths,
+)
 from scansieve.db.repository import CatalogRepository, utc_now_iso
 from scansieve.export.metadata import FrameExportMetadata
 from scansieve.export.profile import ExportProfile, plan_export_paths
@@ -59,7 +65,6 @@ class _ExportWorkerTask:
     scanner_software: str | None
     dpi_x: float | None
     dpi_y: float | None
-    icc_bytes: bytes | None
     profile_json: str
     master_dest: Path | None
     viewing_dest: Path | None
@@ -126,7 +131,6 @@ def _export_frame_worker(task: _ExportWorkerTask) -> _ExportWorkerResult:
             meta=meta,
             master_dest=task.master_dest,
             viewing_dest=task.viewing_dest,
-            icc_bytes_override=task.icc_bytes,
             use_exiftool=task.use_exiftool,
         )
         return _ExportWorkerResult(
@@ -155,7 +159,6 @@ def _build_worker_tasks(
 ) -> list[_ExportWorkerTask]:
     tasks: list[_ExportWorkerTask] = []
     for r in rows:
-        icc_raw = r["icc_bytes"]
         tasks.append(
             _ExportWorkerTask(
                 export_item_id=int(r["export_item_id"]),
@@ -181,7 +184,6 @@ def _build_worker_tasks(
                 scanner_software=str(r["scanner_software"]) if r["scanner_software"] else None,
                 dpi_x=float(r["dpi_x"]) if r["dpi_x"] is not None else None,
                 dpi_y=float(r["dpi_y"]) if r["dpi_y"] is not None else None,
-                icc_bytes=bytes(icc_raw) if icc_raw is not None else None,
                 profile_json=profile_json,
                 master_dest=Path(str(r["master_path"])) if r["master_path"] else None,
                 viewing_dest=Path(str(r["viewing_path"])) if r["viewing_path"] else None,
@@ -335,8 +337,8 @@ def execute_export_run(
     profile_json = str(run["profile_json"])
 
     pending_rows = repo.get_export_task_records(run_id, only_pending=True)
-    all_rows = repo.get_export_task_records(run_id, only_pending=False)
-    skipped_done = max(0, len(all_rows) - len(pending_rows))
+    total_run_items = repo.count_export_items(run_id)
+    skipped_done = max(0, total_run_items - len(pending_rows))
 
     if job_id is None:
         job_id = repo.create_job(
@@ -388,8 +390,21 @@ def execute_export_run(
         profile_json=profile_json,
         use_exiftool=use_exiftool,
     )
+    max_task_bytes = max(
+        (
+            estimate_image_worker_bytes(
+                r.get("source_width"),
+                r.get("source_height"),
+                bit_depth=r.get("bit_depth"),
+                channels=r.get("channels"),
+                stage="export",
+            )
+            for r in pending_rows
+        ),
+        default=estimate_image_worker_bytes(2000, 1500, stage="export"),
+    )
     resolved_workers = max(1, workers if workers is not None else default_worker_count())
-    resolved_workers = min(resolved_workers, len(tasks))
+    resolved_workers = cap_workers_for_memory(min(resolved_workers, len(tasks)), max_task_bytes)
 
     batch_done = 0
     batch_failed = 0
@@ -442,9 +457,17 @@ def execute_export_run(
                 _record_result(_export_frame_worker(task))
         else:
             with ProcessPoolExecutor(max_workers=resolved_workers) as pool:
-                futures = [pool.submit(_export_frame_worker, t) for t in tasks]
-                for fut in as_completed(futures):
-                    _record_result(fut.result())
+                it = iter(tasks)
+                in_flight = set()
+                for _ in range(min(total_tasks, resolved_workers * 2)):
+                    in_flight.add(pool.submit(_export_frame_worker, next(it)))
+                while in_flight:
+                    done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        _record_result(fut.result())
+                        nxt = next(it, None)
+                        if nxt is not None:
+                            in_flight.add(pool.submit(_export_frame_worker, nxt))
     except BaseException as exc:
         repo.update_export_run(run_id, status="failed")
         repo.finish_job(

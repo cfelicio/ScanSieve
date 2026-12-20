@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import logging
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
-from scansieve.config import AppPaths, default_worker_count, get_app_paths
+from scansieve.config import (
+    AppPaths,
+    cap_workers_for_memory,
+    default_worker_count,
+    estimate_image_worker_bytes,
+    get_app_paths,
+)
 from scansieve.db.repository import CatalogRepository, FrameAnalysisPayload
 from scansieve.imaging.color import load_proxy_image
 from scansieve.imaging.detect import detect_image_state
@@ -142,15 +148,25 @@ def analyze_catalog_geometry(
         )
 
     tasks: list[_GeometryTask] = []
+    max_task_bytes = 0
     for row in rows:
         proxy_rel = row["proxy_rel_path"]
         proxy_abs = (app_paths.data_dir / proxy_rel) if proxy_rel else None
+        has_proxy = proxy_abs is not None and proxy_abs.is_file()
         icc_raw = row["icc_bytes"]
+        if has_proxy:
+            est_b = estimate_image_worker_bytes(1200, 1200, bit_depth=16, channels=3, stage="geometry")
+        else:
+            est_b = estimate_image_worker_bytes(
+                row["width"], row["height"], bit_depth=16, channels=3, stage="geometry"
+            )
+        if est_b > max_task_bytes:
+            max_task_bytes = est_b
         tasks.append(
             _GeometryTask(
                 source_file_id=int(row["id"]),
                 abs_path=Path(str(row["abs_path_norm"])),
-                proxy_abs=proxy_abs,
+                proxy_abs=proxy_abs if has_proxy else None,
                 icc_bytes=bytes(icc_raw) if icc_raw is not None else None,
                 force_split=force_split,
             )
@@ -229,11 +245,26 @@ def analyze_catalog_geometry(
                     )
 
             if total_tasks > 1 and worker_count > 1:
-                actual_workers = min(worker_count, total_tasks)
-                with ProcessPoolExecutor(max_workers=actual_workers) as pool:
-                    futures = [pool.submit(_analyze_source_worker, t) for t in tasks]
-                    for fut in as_completed(futures):
-                        _record_geom(fut.result())
+                actual_workers = cap_workers_for_memory(
+                    min(worker_count, total_tasks),
+                    max_task_bytes or estimate_image_worker_bytes(1200, 1200, stage="geometry"),
+                )
+                if actual_workers <= 1:
+                    for t in tasks:
+                        _record_geom(_analyze_source_worker(t))
+                else:
+                    with ProcessPoolExecutor(max_workers=actual_workers) as pool:
+                        it = iter(tasks)
+                        in_flight = set()
+                        for _ in range(min(total_tasks, actual_workers * 2)):
+                            in_flight.add(pool.submit(_analyze_source_worker, next(it)))
+                        while in_flight:
+                            done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                            for fut in done:
+                                _record_geom(fut.result())
+                                nxt = next(it, None)
+                                if nxt is not None:
+                                    in_flight.add(pool.submit(_analyze_source_worker, nxt))
             else:
                 for t in tasks:
                     _record_geom(_analyze_source_worker(t))

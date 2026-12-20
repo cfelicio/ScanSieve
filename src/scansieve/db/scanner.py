@@ -6,11 +6,18 @@ import hashlib
 import os
 import time
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
-from scansieve.config import AppPaths, SUPPORTED_EXTENSIONS, default_worker_count, get_app_paths
+from scansieve.config import (
+    AppPaths,
+    SUPPORTED_EXTENSIONS,
+    cap_workers_for_memory,
+    default_worker_count,
+    estimate_image_worker_bytes,
+    get_app_paths,
+)
 from scansieve.db.repository import (
     CatalogRepository,
     SourceIngestPayload,
@@ -383,11 +390,28 @@ def scan_root(
                     )
 
             if total_tasks > 1 and worker_count > 1:
-                actual_workers = min(worker_count, total_tasks)
-                with ProcessPoolExecutor(max_workers=actual_workers) as pool:
-                    futures = [pool.submit(_ingest_single_file_worker, t) for t in tasks]
-                    for fut in as_completed(futures):
-                        _record_payload(fut.result())
+                est_bytes = max(
+                    estimate_image_worker_bytes(2000, 1500, bit_depth=16, channels=3, stage="scan"),
+                    *(int(t.file_size) * 5 for t in tasks),
+                )
+                actual_workers = cap_workers_for_memory(min(worker_count, total_tasks), est_bytes)
+                if actual_workers <= 1:
+                    for t in tasks:
+                        _record_payload(_ingest_single_file_worker(t))
+                else:
+                    # Submit at most actual_workers * 2 futures at a time to bound peak memory.
+                    with ProcessPoolExecutor(max_workers=actual_workers) as pool:
+                        it = iter(tasks)
+                        in_flight = set()
+                        for _ in range(min(total_tasks, actual_workers * 2)):
+                            in_flight.add(pool.submit(_ingest_single_file_worker, next(it)))
+                        while in_flight:
+                            done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                            for fut in done:
+                                _record_payload(fut.result())
+                                nxt = next(it, None)
+                                if nxt is not None:
+                                    in_flight.add(pool.submit(_ingest_single_file_worker, nxt))
             else:
                 for t in tasks:
                     _record_payload(_ingest_single_file_worker(t))
