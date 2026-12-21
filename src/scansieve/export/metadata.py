@@ -157,8 +157,28 @@ def build_xmp_packet(meta: FrameExportMetadata) -> bytes:
     return packet.encode("utf-8")
 
 
+def _format_exif_date_or_partial(raw_iso: str | None, *, default_time: str = "12:00:00") -> str | None:
+    full = format_exif_datetime(raw_iso, default_time=default_time)
+    if full is not None:
+        return full
+    if not raw_iso or not raw_iso.strip():
+        return None
+    pm = _PARTIAL_ISO_DATE_RE.match(raw_iso)
+    if not pm:
+        return None
+    y_part, m_part = pm.groups()
+    return f"{y_part}:{m_part}" if m_part else y_part
+
+
+def _encode_exif_user_comment(text: str, *, little_endian: bool) -> bytes:
+    if text.isascii():
+        return b"ASCII\x00\x00\x00" + text.encode("ascii")
+    encoding = "utf-16-le" if little_endian else "utf-16-be"
+    return b"UNICODE\x00" + text.encode(encoding)
+
+
 def build_pillow_exif_bytes(meta: FrameExportMetadata) -> bytes:
-    """Build standard EXIF bytes for JPEG/AVIF/WebP viewing copies using Pillow."""
+    """Build standard EXIF bytes for JPEG/AVIF/WebP viewing copies using Pillow (big-endian MM)."""
     exif = Image.Exif()
     if meta.scanner_make:
         exif[271] = meta.scanner_make.strip()
@@ -171,7 +191,7 @@ def build_pillow_exif_bytes(meta: FrameExportMetadata) -> bytes:
         exif[306] = scan_dt_exif
 
     exif_ifd = exif.get_ifd(0x8769)
-    photo_dt_exif = format_exif_datetime(meta.date_iso, default_time="12:00:00")
+    photo_dt_exif = _format_exif_date_or_partial(meta.date_iso, default_time="12:00:00")
     if photo_dt_exif:
         exif_ifd[_EXIF_DATETIME_ORIGINAL] = photo_dt_exif
     if scan_dt_exif:
@@ -179,14 +199,14 @@ def build_pillow_exif_bytes(meta: FrameExportMetadata) -> bytes:
 
     prov = build_provenance_comment(meta)
     if prov:
-        exif_ifd[_EXIF_USER_COMMENT] = b"ASCII\x00\x00\x00" + prov.encode("ascii", errors="replace")
+        exif_ifd[_EXIF_USER_COMMENT] = _encode_exif_user_comment(prov, little_endian=False)
 
     return exif.tobytes()
 
 
 def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
     """Append a classic little-endian TIFF ExifIFD (Tag 34665) in-place without reading the whole file."""
-    photo_dt_exif = format_exif_datetime(meta.date_iso, default_time="12:00:00")
+    photo_dt_exif = _format_exif_date_or_partial(meta.date_iso, default_time="12:00:00")
     scan_dt_exif = format_exif_datetime(meta.scan_datetime, default_time="12:00:00")
     prov = build_provenance_comment(meta)
 
@@ -198,7 +218,7 @@ def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
         val = scan_dt_exif.encode("ascii") + b"\x00"
         exif_entries.append((_EXIF_CREATE_DATE, 2, len(val), val))
     if prov:
-        val = b"ASCII\x00\x00\x00" + prov.encode("ascii", errors="replace")
+        val = _encode_exif_user_comment(prov, little_endian=True)
         exif_entries.append((_EXIF_USER_COMMENT, 7, len(val), val))
 
     if not exif_entries:

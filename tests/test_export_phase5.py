@@ -958,3 +958,76 @@ def test_export_retry_exception_marks_both_job_and_run_failed(tmp_path: Path, mo
     assert run is not None and run["status"] == "failed"
 
 
+def test_export_reserved_spaces_casefold_templates_and_metadata_parity(tmp_path: Path) -> None:
+    """AUD-043: CON .txt/nul .tif reserved-name check, case-fold collisions, template guard, partial-date/Unicode EXIF."""
+    import tifffile
+    from PIL import Image
+    from scansieve.export.metadata import (
+        FrameExportMetadata,
+        append_tiff_exif_ifd,
+        build_pillow_exif_bytes,
+    )
+    from scansieve.export.profile import _sanitize_rel_segments, plan_export_paths
+
+    # 1. Trailing spaces/dots before extension still hit reserved-name guard
+    assert _sanitize_rel_segments("CON .txt/nul .tif/LPT1  .jpg/ok") == [
+        "_CON .txt",
+        "_nul .tif",
+        "_LPT1  .jpg",
+        "ok",
+    ]
+
+    # 2. Case-insensitive collision planning across platforms
+    prof = ExportProfile(scope="all", export_masters=True, export_viewing=False)
+    planned = plan_export_paths(
+        tmp_path / "out_case",
+        prof,
+        [
+            {"id": 1, "rel_path": "Roll.tif", "frame_index": 0, "frame_count": 1},
+            {"id": 2, "rel_path": "roll.tif", "frame_index": 0, "frame_count": 1},
+        ],
+    )
+    assert planned[0].master_rel == "Roll.tif"
+    assert planned[1].master_rel == "roll_2.tif"
+
+    # 3. Preset + mismatched custom template raises ValueError instead of silently discarding
+    with pytest.raises(ValueError, match="cannot be combined with preset"):
+        ExportProfile(folder_organization="by_date", dated_template="{year}/{stem}")
+
+    # 4. Partial ISO dates and Unicode UserComment survive pure-Python Pillow & TIFF fallbacks
+    meta_year = FrameExportMetadata(
+        date_iso="1998",
+        source_rel_path="café/scan_01.tif",
+        frame_index=0,
+        record_source_provenance=True,
+    )
+    exif_bytes = build_pillow_exif_bytes(meta_year)
+    parsed = Image.Exif()
+    parsed.load(exif_bytes)
+    ifd = parsed.get_ifd(0x8769)
+    assert ifd[36867] == "1998"
+    uc = ifd[37510]
+    assert uc.startswith(b"UNICODE\x00")
+    assert "café" in uc[8:].decode("utf-16-be")
+
+    tif_path = tmp_path / "partial_unicode.tif"
+    tifffile.imwrite(tif_path, _make_bordered_u16(32, 32, seed=4), photometric="rgb", metadata=None)
+    meta_ym = FrameExportMetadata(
+        date_iso="1998-07",
+        source_rel_path="café/scan_02.tif",
+        frame_index=1,
+        record_source_provenance=True,
+    )
+    assert append_tiff_exif_ifd(tif_path, meta_ym) is True
+    with tifffile.TiffFile(tif_path) as tf:
+        exif_ifd = tf.pages[0].tags["ExifTag"].value
+        assert exif_ifd["DateTimeOriginal"] == "1998:07"
+        raw_uc = exif_ifd["UserComment"]
+        decoded_uc = (
+            raw_uc[8:].decode("utf-16-le")
+            if isinstance(raw_uc, bytes) and raw_uc.startswith(b"UNICODE\x00")
+            else str(raw_uc)
+        )
+        assert "café" in decoded_uc
+
+

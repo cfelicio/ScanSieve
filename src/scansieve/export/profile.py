@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+logger = logging.getLogger(__name__)
 
 FolderOrganizationMode = Literal["preserve", "preserve_by_date", "by_date", "custom"]
 
@@ -80,6 +84,13 @@ class ExportProfile(BaseModel):
         mode_str = str(raw_mode).strip().lower()
         if mode_str in PRESET_FOLDER_TEMPLATES:
             d_tpl, u_tpl = PRESET_FOLDER_TEMPLATES[mode_str]
+            if (has_dated and str(out.get("dated_template")).strip() != d_tpl) or (
+                has_undated and str(out.get("undated_template")).strip() != u_tpl
+            ):
+                raise ValueError(
+                    f"Custom dated_template/undated_template cannot be combined with preset "
+                    f"folder_organization={mode_str!r}; use folder_organization='custom'"
+                )
             out["folder_organization"] = mode_str
             out["dated_template"] = d_tpl
             out["undated_template"] = u_tpl
@@ -166,13 +177,13 @@ def _sanitize_rel_segments(raw_path: str) -> list[str]:
     normalized = raw_path.replace("\\", "/")
     parts: list[str] = []
     for seg in normalized.split("/"):
-        clean = seg.strip()
+        clean = unicodedata.normalize("NFC", seg.strip())
         if not clean or clean in (".", ".."):
             continue
         clean = _INVALID_SEGMENT_CHARS.sub("_", clean)
         clean = clean.rstrip(". ")
         if clean:
-            stem_upper = clean.split(".", 1)[0].upper()
+            stem_upper = clean.split(".", 1)[0].rstrip(". ").upper()
             if stem_upper in _WINDOWS_RESERVED_NAMES:
                 clean = f"_{clean}"
             parts.append(clean)
@@ -247,7 +258,7 @@ def render_frame_stem_relpath(
 
 
 def _norm_key(path: Path) -> str:
-    return os.path.normcase(os.path.normpath(str(path.resolve())))
+    return unicodedata.normalize("NFC", os.path.normpath(str(path.resolve()))).casefold()
 
 
 def _safe_join(base_dir: Path, subdir: str, rel_no_ext: str, ext: str) -> tuple[Path, str]:
@@ -285,11 +296,11 @@ def plan_export_paths(
                 if parent.is_dir():
                     with os.scandir(parent) as it:
                         for entry in it:
-                            names.add(entry.name.casefold() if os.name == "nt" else entry.name)
+                            names.add(unicodedata.normalize("NFC", entry.name).casefold())
             except OSError:
                 pass
             dir_existing_cache[parent] = names
-        key_name = candidate.name.casefold() if os.name == "nt" else candidate.name
+        key_name = unicodedata.normalize("NFC", candidate.name).casefold()
         return key_name in names
 
     planned: list[PlannedExportPaths] = []
@@ -340,6 +351,9 @@ def plan_export_paths(
                     claimed_keys.add(_norm_key(master_path))
                 if viewing_path is not None:
                     claimed_keys.add(_norm_key(viewing_path))
+                for p in (master_path, viewing_path):
+                    if p is not None and os.name == "nt" and len(str(p)) >= 260:
+                        logger.warning("Export path length >= 260 chars on Windows: %s", p)
                 planned.append(
                     PlannedExportPaths(
                         frame_id=frame_id,

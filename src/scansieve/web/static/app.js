@@ -1339,24 +1339,27 @@ function readExportPayload() {
   const maxEdge = maxEdgeRaw ? Math.max(64, parseInt(maxEdgeRaw, 10) || 0) : null;
   const scope = el.selExportScope.value;
   const folderMode = el.selExportFolderMode.value || "preserve";
+  const profile = {
+    scope,
+    export_masters: el.chkExportMasters.checked,
+    master_mode: el.selExportMasterMode.value,
+    master_compression: el.selExportCompression.value,
+    export_viewing: el.chkExportViewing.checked,
+    viewing_format: el.selExportViewingFormat.value,
+    viewing_quality: Math.max(1, Math.min(100, parseInt(el.inpExportQuality.value, 10) || 92)),
+    viewing_max_edge: maxEdge,
+    folder_organization: folderMode,
+    omit_single_frame_suffix: el.chkExportOmitSingleSuffix.checked,
+    overwrite: el.chkExportOverwrite.checked,
+  };
+  if (folderMode === "custom") {
+    profile.dated_template = el.inpExportDatedTpl.value.trim();
+    profile.undated_template = el.inpExportUndatedTpl.value.trim();
+  }
   return {
     destination_path: el.inpExportDest.value.trim(),
     frame_ids: scope === "selection" ? [...state.selectedIds] : null,
-    profile: {
-      scope,
-      export_masters: el.chkExportMasters.checked,
-      master_mode: el.selExportMasterMode.value,
-      master_compression: el.selExportCompression.value,
-      export_viewing: el.chkExportViewing.checked,
-      viewing_format: el.selExportViewingFormat.value,
-      viewing_quality: Math.max(1, Math.min(100, parseInt(el.inpExportQuality.value, 10) || 92)),
-      viewing_max_edge: maxEdge,
-      folder_organization: folderMode,
-      dated_template: el.inpExportDatedTpl.value.trim(),
-      undated_template: el.inpExportUndatedTpl.value.trim(),
-      omit_single_frame_suffix: el.chkExportOmitSingleSuffix.checked,
-      overwrite: el.chkExportOverwrite.checked,
-    },
+    profile,
   };
 }
 
