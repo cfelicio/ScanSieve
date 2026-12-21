@@ -474,11 +474,6 @@ def detect_hardware_capabilities(
     )
 
 
-def detect_recommended_backend() -> str:
-    """Return the recommended llama.cpp backend for this machine ('cuda'|'vulkan'|'metal'|'cpu')."""
-    return detect_hardware_capabilities().recommended_backend
-
-
 def get_runtime_spec(
     backend: str = "auto",
     *,

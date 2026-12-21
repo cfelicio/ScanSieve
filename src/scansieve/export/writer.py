@@ -145,31 +145,6 @@ def _stage_archival_master_tiff(
         raise
 
 
-def _write_archival_master_tiff(
-    master_u16: np.ndarray,
-    dest: Path,
-    *,
-    compression: str,
-    icc_bytes: bytes | None,
-    meta: FrameExportMetadata,
-    exiftool_bin: str | None,
-) -> int:
-    tmp, size = _stage_archival_master_tiff(
-        master_u16,
-        dest,
-        compression=compression,
-        icc_bytes=icc_bytes,
-        meta=meta,
-        exiftool_bin=exiftool_bin,
-    )
-    try:
-        tmp.replace(dest)
-        return size
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-
-
 def _stage_viewing_copy(
     view_f32: np.ndarray,
     dest: Path,
@@ -229,35 +204,6 @@ def _stage_viewing_copy(
         if tmp.exists():
             tmp.unlink(missing_ok=True)
         raise
-
-
-def _write_viewing_copy(
-    view_f32: np.ndarray,
-    dest: Path,
-    *,
-    viewing_format: str,
-    quality: int,
-    max_edge: int | None,
-    icc_bytes: bytes | None,
-    meta: FrameExportMetadata,
-    exiftool_bin: str | None,
-) -> int:
-    tmp, size = _stage_viewing_copy(
-        view_f32,
-        dest,
-        viewing_format=viewing_format,
-        quality=quality,
-        max_edge=max_edge,
-        icc_bytes=icc_bytes,
-        meta=meta,
-        exiftool_bin=exiftool_bin,
-    )
-    try:
-        tmp.replace(dest)
-        return size
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
 
 
 def export_frame_files(

@@ -358,13 +358,9 @@ def _normalize_pixel_array(arr: np.ndarray, page: tifffile.TiffPage, meta: Image
     if meta.bit_depth > 8:
         if arr.dtype != np.uint16:
             arr = np.asarray(arr, dtype=np.uint16)
-        elif not arr.dtype.isnative:
-            arr = arr.astype(np.uint16)
     else:
         if arr.dtype != np.uint8:
             arr = np.asarray(arr, dtype=np.uint8)
-        elif not arr.dtype.isnative:
-            arr = arr.astype(np.uint8)
 
     return np.ascontiguousarray(arr)
 

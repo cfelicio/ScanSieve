@@ -293,27 +293,6 @@ def create_export_run_with_stats(
     return run_id, skipped_offline
 
 
-def create_export_run_record(
-    *,
-    repo: CatalogRepository,
-    destination_dir: Path | str,
-    profile: ExportProfile,
-    frame_ids: list[int] | None = None,
-    root_id: int | None = None,
-    folder: str | None = None,
-) -> int:
-    """Resolve target frames + collision-safe paths and persist an export_runs row."""
-    run_id, _ = create_export_run_with_stats(
-        repo=repo,
-        destination_dir=destination_dir,
-        profile=profile,
-        frame_ids=frame_ids,
-        root_id=root_id,
-        folder=folder,
-    )
-    return run_id
-
-
 def execute_export_run(
     run_id: int,
     *,

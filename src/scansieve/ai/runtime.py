@@ -49,7 +49,6 @@ from scansieve.config import AppPaths, get_app_paths
 from scansieve.db.repository import CatalogRepository
 
 AI_SETTINGS_KEY = "ai_runtime"
-VALID_DATE_FORMATS = ("auto", "YY_MM_DD", "MM_DD_YY", "DD_MM_YY")
 _CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming chunks
 _MAX_EXTRACTED_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB safety cap
 _RE_CONTENT_RANGE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)

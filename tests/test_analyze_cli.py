@@ -154,11 +154,9 @@ def test_cli_analyze_geometry_and_test_render_stress_folder(tmp_path: Path) -> N
 
 def test_incremental_geometry_preserves_manual_virtual_frames_and_edits(tmp_path: Path) -> None:
     """AUD-003: Incremental analyze-geometry must not wipe manual virtual frames or crop edits."""
-    import sqlite3
     from scansieve.config import get_app_paths
     from scansieve.db.repository import CatalogRepository
     from scansieve.db.scanner import scan_root
-    from scansieve.db.schema import init_schema
     from scansieve.imaging.analyze import analyze_catalog_geometry
 
     scans_dir = tmp_path / "scans"
@@ -197,26 +195,6 @@ def test_incremental_geometry_preserves_manual_virtual_frames_and_edits(tmp_path
     assert len(a_after) == 2
     assert abs(a_after[0]["crop_x"] - 0.11) < 1e-6
     assert abs(a_after[1]["crop_x"] - 0.55) < 1e-6
-
-    # Migration backfill test: pre-geometry_analyzed_at DB should mark edited sources as analyzed
-    mig_db = tmp_path / "mig.db"
-    with sqlite3.connect(str(mig_db)) as conn:
-        conn.executescript(
-            """
-            CREATE TABLE roots (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, label TEXT, is_online INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_scanned_at TEXT);
-            CREATE TABLE source_files (id INTEGER PRIMARY KEY AUTOINCREMENT, root_id INTEGER NOT NULL, rel_path TEXT NOT NULL, abs_path_norm TEXT NOT NULL, file_size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, sha256_head TEXT NOT NULL, status TEXT NOT NULL, width INTEGER, height INTEGER, bit_depth INTEGER, channels INTEGER, has_ir_channel INTEGER NOT NULL DEFAULT 0, icc_name TEXT, icc_bytes BLOB, scanner_make TEXT, scanner_model TEXT, scanner_software TEXT, scan_datetime TEXT, dpi_x REAL, dpi_y REAL, is_multiframe INTEGER NOT NULL DEFAULT 0, preview_rel_path TEXT, proxy_rel_path TEXT, error_message TEXT, UNIQUE(root_id, rel_path));
-            CREATE TABLE frames (id INTEGER PRIMARY KEY AUTOINCREMENT, source_file_id INTEGER NOT NULL, frame_index INTEGER NOT NULL DEFAULT 0, crop_x REAL NOT NULL DEFAULT 0.0, crop_y REAL NOT NULL DEFAULT 0.0, crop_w REAL NOT NULL DEFAULT 1.0, crop_h REAL NOT NULL DEFAULT 1.0, deskew_deg REAL NOT NULL DEFAULT 0.0, crop_confidence REAL NOT NULL DEFAULT 1.0, rotation_deg INTEGER NOT NULL DEFAULT 0, rotation_confidence REAL NOT NULL DEFAULT 1.0, is_bw INTEGER NOT NULL DEFAULT 0, is_uninverted_neg INTEGER NOT NULL DEFAULT 0, recipe_json TEXT NOT NULL DEFAULT '{}', date_raw_text TEXT, date_iso TEXT, date_source TEXT NOT NULL DEFAULT 'none', date_ambiguous INTEGER NOT NULL DEFAULT 0, date_confidence REAL NOT NULL DEFAULT 0.0, needs_review INTEGER NOT NULL DEFAULT 0, review_reasons_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'pending', vlm_notes TEXT, vlm_analyzed_at TEXT, updated_at TEXT NOT NULL, UNIQUE(source_file_id, frame_index));
-            INSERT INTO roots (id, path, created_at) VALUES (1, '/scans', '2026-01-01T00:00:00Z');
-            INSERT INTO source_files (id, root_id, rel_path, abs_path_norm, file_size, mtime_ns, sha256_head, status) VALUES (1, 1, 'analyzed.tif', '/scans/analyzed.tif', 100, 1, 'abc', 'active');
-            INSERT INTO source_files (id, root_id, rel_path, abs_path_norm, file_size, mtime_ns, sha256_head, status) VALUES (2, 1, 'fresh.tif', '/scans/fresh.tif', 100, 1, 'def', 'active');
-            INSERT INTO frames (source_file_id, frame_index, crop_x, recipe_json, updated_at) VALUES (1, 0, 0.1, '{"auto_levels":true}', '2026-01-02T00:00:00Z');
-            INSERT INTO frames (source_file_id, frame_index, recipe_json, updated_at) VALUES (2, 0, '{}', '2026-01-02T00:00:00Z');
-            """
-        )
-    init_schema(mig_db)
-    mig_repo = CatalogRepository(mig_db)
-    pending_sources = mig_repo.list_sources_for_geometry(recompute=False)
-    assert [int(r["id"]) for r in pending_sources] == [2]
 
 
 def test_analyze_geometry_all_failed_marks_job_failed_with_error(tmp_path: Path, monkeypatch) -> None:

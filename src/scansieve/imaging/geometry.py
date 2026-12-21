@@ -5,13 +5,9 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-
-if TYPE_CHECKING:
-    from scansieve.imaging.loader import ImageMeta
 
 DEFAULT_INSET_PCT = 0.013
 DEFAULT_MAX_DESKEW_DEG = 5.0
@@ -161,7 +157,7 @@ def _detect_edge_border_indices(
     top_ref, top_uni = _edge_ref(lum[:strip_h, :])
     bot_ref, bot_uni = _edge_ref(lum[h - strip_h :, :])
 
-    def _scan_inward(length: int, max_scan: int, get_line: Callable, ref: float, uni: bool) -> tuple[int, bool]:
+    def _scan_inward(max_scan: int, get_line: Callable, ref: float, uni: bool) -> tuple[int, bool]:
         border_px = 0
         # Allow a tiny 1-px dust glitch inside a border if followed by >= 2 border lines
         consec_non_border = 0
@@ -197,13 +193,13 @@ def _detect_edge_border_indices(
 
         return border_px, True
 
-    left_px, has_left = _scan_inward(w, max_x_scan, lambda i: (lum[:, i], grad[:, i]), left_ref, left_uni)
+    left_px, has_left = _scan_inward(max_x_scan, lambda i: (lum[:, i], grad[:, i]), left_ref, left_uni)
     right_px, has_right = _scan_inward(
-        w, max_x_scan, lambda i: (lum[:, w - 1 - i], grad[:, w - 1 - i]), right_ref, right_uni
+        max_x_scan, lambda i: (lum[:, w - 1 - i], grad[:, w - 1 - i]), right_ref, right_uni
     )
-    top_px, has_top = _scan_inward(h, max_y_scan, lambda i: (lum[i, :], grad[i, :]), top_ref, top_uni)
+    top_px, has_top = _scan_inward(max_y_scan, lambda i: (lum[i, :], grad[i, :]), top_ref, top_uni)
     bot_px, has_bot = _scan_inward(
-        h, max_y_scan, lambda i: (lum[h - 1 - i, :], grad[h - 1 - i, :]), bot_ref, bot_uni
+        max_y_scan, lambda i: (lum[h - 1 - i, :], grad[h - 1 - i, :]), bot_ref, bot_uni
     )
 
     x0 = left_px
@@ -978,7 +974,6 @@ def _force_split_halves(
 
 def detect_multiframe_layout(
     img: np.ndarray,
-    meta: ImageMeta | None = None,
     *,
     inset_pct: float = DEFAULT_INSET_PCT,
     max_deskew_deg: float = DEFAULT_MAX_DESKEW_DEG,
@@ -1059,7 +1054,6 @@ def detect_multiframe_layout(
 
 def analyze_image_geometry(
     img: np.ndarray,
-    meta: ImageMeta | None = None,
     *,
     inset_pct: float = DEFAULT_INSET_PCT,
     max_deskew_deg: float = DEFAULT_MAX_DESKEW_DEG,
@@ -1068,7 +1062,6 @@ def analyze_image_geometry(
     """Run full Phase 2 geometry analysis (multi-frame split + single-frame border crop & deskew)."""
     return detect_multiframe_layout(
         img,
-        meta,
         inset_pct=inset_pct,
         max_deskew_deg=max_deskew_deg,
         force_split=force_split,

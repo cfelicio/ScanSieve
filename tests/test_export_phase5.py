@@ -909,11 +909,11 @@ def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_fal
 
     out_dir = tmp_path / "out_no_overwrite"
     prof = ExportProfile(scope="approved", export_masters=True, export_viewing=True, overwrite=False)
-    from scansieve.export.runner import create_export_run_record, execute_export_run
+    from scansieve.export.runner import create_export_run_with_stats, execute_export_run
 
     # Plan BOTH runs before executing either (simulates queued web exports)
-    run1 = create_export_run_record(repo=repo, destination_dir=out_dir, profile=prof)
-    run2 = create_export_run_record(repo=repo, destination_dir=out_dir, profile=prof)
+    run1, _ = create_export_run_with_stats(repo=repo, destination_dir=out_dir, profile=prof)
+    run2, _ = create_export_run_with_stats(repo=repo, destination_dir=out_dir, profile=prof)
     s1 = execute_export_run(run1, paths=paths, workers=1, use_exiftool=False)
     s2 = execute_export_run(run2, paths=paths, workers=1, use_exiftool=False)
     assert s1.completed_items == 1 and s2.completed_items == 1
@@ -925,7 +925,7 @@ def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_fal
 
 def test_export_retry_exception_marks_both_job_and_run_failed(tmp_path: Path, monkeypatch) -> None:
     """AUD-011: Failing submit_export_retry must mark both jobs and export_runs as failed."""
-    from scansieve.export.runner import create_export_run_record
+    from scansieve.export.runner import create_export_run_with_stats
     from scansieve.web.jobs import BackgroundJobRunner
 
     src_root = tmp_path / "scans"
@@ -938,7 +938,7 @@ def test_export_retry_exception_marks_both_job_and_run_failed(tmp_path: Path, mo
     fid = items[0]["id"]
     repo.update_frame(fid, {"status": "approved"})
 
-    run_id = create_export_run_record(
+    run_id, _ = create_export_run_with_stats(
         repo=repo,
         destination_dir=tmp_path / "out_retry",
         profile=ExportProfile(scope="approved", export_masters=False, export_viewing=True),

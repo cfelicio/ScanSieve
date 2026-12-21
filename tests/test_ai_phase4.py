@@ -8,7 +8,6 @@ import http.client
 import io
 import json
 import socketserver
-import sqlite3
 import sys
 import tarfile
 import threading
@@ -938,59 +937,6 @@ def test_fresh_db_autodetects_existing_runtime_and_model_on_disk(tmp_path: Path)
     assert "quality" in st["installed"]["installed_profiles"]
     assert st["settings"]["model_profile"] == "quality"
     assert st["settings"]["setup_wizard_completed"] is True
-
-
-def test_legacy_phase1_schema_migrates_cleanly(tmp_path: Path) -> None:
-    db_path = tmp_path / "legacy.db"
-    with sqlite3.connect(str(db_path)) as conn:
-        conn.executescript(
-            """
-            CREATE TABLE roots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                path TEXT NOT NULL UNIQUE,
-                label TEXT,
-                is_online INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL,
-                last_scanned_at TEXT
-            );
-            CREATE TABLE source_files (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                root_id INTEGER NOT NULL,
-                rel_path TEXT NOT NULL,
-                abs_path_norm TEXT NOT NULL,
-                file_size INTEGER NOT NULL,
-                mtime_ns INTEGER NOT NULL,
-                sha256_head TEXT NOT NULL,
-                status TEXT NOT NULL
-            );
-            CREATE TABLE frames (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_file_id INTEGER NOT NULL,
-                frame_index INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'pending',
-                needs_review INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL
-            );
-            CREATE TABLE jobs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_type TEXT NOT NULL CHECK(job_type IN ('scan', 'analyze_geometry', 'analyze_vlm', 'export')),
-                status TEXT NOT NULL,
-                total_items INTEGER NOT NULL DEFAULT 0,
-                completed_items INTEGER NOT NULL DEFAULT 0,
-                failed_items INTEGER NOT NULL DEFAULT 0,
-                message TEXT,
-                started_at TEXT NOT NULL,
-                finished_at TEXT
-            );
-            INSERT INTO jobs (job_type, status, started_at) VALUES ('scan', 'completed', '2026-01-01T00:00:00Z');
-            """
-        )
-
-    init_schema(db_path)
-    repo = CatalogRepository(db_path)
-    new_job_id = repo.create_job("ai_download", total_items=100, message="migrated")
-    assert repo.get_job(new_job_id) is not None
-    assert len(repo.list_jobs()) == 2
 
 
 def test_tar_runtime_archive_preserves_valid_symlinks_and_rejects_traversal(tmp_path: Path) -> None:

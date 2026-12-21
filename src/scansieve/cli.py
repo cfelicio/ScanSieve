@@ -502,14 +502,7 @@ def export_cmd(
             typer.secho("Either --out <dir> or --retry <run_id> is required.", fg=typer.colors.RED, err=True)
             raise typer.Exit(code=2)
 
-        mode_map = {
-            "toned": "toned_master",
-            "toned_master": "toned_master",
-            "geometry": "geometry_only_master",
-            "geometry_only": "geometry_only_master",
-            "geometry_only_master": "geometry_only_master",
-        }
-        resolved_mode = mode_map.get(master_mode.strip().lower(), master_mode.strip().lower())
+        resolved_mode = master_mode.strip().lower()
         try:
             profile = ExportProfile(
                 scope=scope.strip().lower(),  # type: ignore[arg-type]

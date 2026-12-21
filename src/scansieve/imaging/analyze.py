@@ -181,7 +181,7 @@ def analyze_catalog_geometry(
     uninverted_frames = 0
     needs_review_frames = 0
     errors = 0
-    error_samples: list[str] = []
+    first_error: str | None = None
 
     try:
         if tasks:
@@ -193,15 +193,15 @@ def analyze_catalog_geometry(
             def _record_geom(res: _GeometryWorkerResult) -> None:
                 nonlocal analyzed, skipped, multiframe_sources, total_frames_written
                 nonlocal bw_frames, uninverted_frames, needs_review_frames
-                nonlocal errors, processed, last_ui_update
+                nonlocal errors, first_error, processed, last_ui_update
                 processed += 1
                 src_label = path_by_id.get(res.source_file_id, f"source#{res.source_file_id}")
                 if res.error_message is not None:
                     errors += 1
                     err_entry = f"{src_label}: {res.error_message}"
                     logger.warning("Geometry analysis failed for %s", err_entry)
-                    if len(error_samples) < 5:
-                        error_samples.append(err_entry)
+                    if first_error is None:
+                        first_error = err_entry
                 else:
                     applied = repo.apply_geometry_analysis(
                         res.source_file_id,
@@ -286,8 +286,8 @@ def analyze_catalog_geometry(
         )
     else:
         err_suffix = f", {errors} error(s)" if errors > 0 else ""
-        if error_samples:
-            err_suffix += f": {error_samples[0]}"
+        if first_error is not None:
+            err_suffix += f": {first_error}"
         done_msg = (
             f"Analyzed {analyzed} sources -> {total_frames_written} frames "
             f"({multiframe_sources} multi-frame, {bw_frames} B&W, {uninverted_frames} uninverted{err_suffix})"

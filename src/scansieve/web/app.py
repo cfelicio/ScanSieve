@@ -214,7 +214,7 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
 
     def _check_csrf(self, method: str) -> bool:
         """Enforce Origin, Sec-Fetch-Site, and Content-Type on state-changing API calls."""
-        if method not in ("POST", "PATCH", "PUT", "DELETE"):
+        if method not in ("POST", "PATCH", "DELETE"):
             return True
         close_err = self._has_request_body_headers()
 
@@ -243,7 +243,7 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
                 )
                 return False
 
-        require_json_ct = method in ("POST", "PATCH", "PUT")
+        require_json_ct = method in ("POST", "PATCH")
         if method == "DELETE" and self._has_request_body_headers():
             require_json_ct = True
         if require_json_ct:
@@ -288,8 +288,6 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
 
     def _serve_static(self, req_path: str, *, send_body: bool = True) -> None:
         rel = "index.html" if req_path in ("", "/") else req_path.lstrip("/")
-        if rel.startswith("static/"):
-            rel = rel[len("static/") :]
         if not rel or rel.endswith("/"):
             rel = "index.html"
 
