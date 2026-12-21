@@ -360,7 +360,7 @@ def _probe_nvidia_gpu() -> tuple[bool, str | None]:
 
 
 def _probe_vulkan(os_name: str) -> bool:
-    """Detect Vulkan loader/runtime availability without PyTorch."""
+    """Detect Vulkan loader + ICD availability without PyTorch."""
     vulkaninfo = shutil.which("vulkaninfo")
     if vulkaninfo:
         try:
@@ -372,24 +372,52 @@ def _probe_vulkan(os_name: str) -> bool:
                 check=False,
             )
             if proc.returncode == 0:
-                return True
+                return "GPU" in (proc.stdout or "")
         except (OSError, subprocess.SubprocessError):
             pass
 
     if os_name == "windows":
         sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-        return (sys_root / "System32" / "vulkan-1.dll").is_file()
+        if not (sys_root / "System32" / "vulkan-1.dll").is_file():
+            return False
+        if os.name != "nt":
+            return False
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Khronos\Vulkan\Drivers") as key:
+                idx = 0
+                while True:
+                    try:
+                        _name, value, _vtype = winreg.EnumValue(key, idx)
+                        if value == 0:
+                            return True
+                        idx += 1
+                    except OSError:
+                        break
+        except OSError:
+            return False
+        return False
 
     if os_name == "linux":
-        if ctypes.util.find_library("vulkan"):
-            return True
-        for candidate in (
-            Path("/usr/lib/x86_64-linux-gnu/libvulkan.so.1"),
-            Path("/usr/lib/libvulkan.so.1"),
-            Path("/usr/lib64/libvulkan.so.1"),
+        has_loader = bool(ctypes.util.find_library("vulkan")) or any(
+            candidate.is_file()
+            for candidate in (
+                Path("/usr/lib/x86_64-linux-gnu/libvulkan.so.1"),
+                Path("/usr/lib/libvulkan.so.1"),
+                Path("/usr/lib64/libvulkan.so.1"),
+            )
+        )
+        if not has_loader:
+            return False
+        for icd_dir in (
+            Path("/usr/share/vulkan/icd.d"),
+            Path("/etc/vulkan/icd.d"),
+            Path("/run/opengl-driver/share/vulkan/icd.d"),
         ):
-            if candidate.is_file():
+            if icd_dir.is_dir() and any(icd_dir.glob("*.json")):
                 return True
+        return False
     return False
 
 
@@ -462,13 +490,18 @@ def get_runtime_spec(
     if clean_backend not in VALID_BACKENDS:
         raise ValueError(f"Unsupported backend {backend!r}; expected one of {VALID_BACKENDS}")
 
-    hw = detect_hardware_capabilities(os_name=os_name, arch=arch)
-    resolved_backend = hw.recommended_backend if clean_backend == "auto" else clean_backend
+    resolved_os = normalize_os_name(os_name)
+    resolved_arch = normalize_arch(arch)
+    if clean_backend == "auto":
+        hw = detect_hardware_capabilities(os_name=resolved_os, arch=resolved_arch)
+        resolved_backend = hw.recommended_backend
+    else:
+        resolved_backend = clean_backend
 
-    key = (hw.os_name, hw.arch, resolved_backend)
+    key = (resolved_os, resolved_arch, resolved_backend)
     if key not in RUNTIME_MANIFEST:
         raise ValueError(
-            f"No pinned llama.cpp binary for platform={hw.os_name}/{hw.arch} backend={resolved_backend!r}. "
+            f"No pinned llama.cpp binary for platform={resolved_os}/{resolved_arch} backend={resolved_backend!r}. "
             "Use --endpoint to point to an external OpenAI-compatible vision server."
         )
     return RUNTIME_MANIFEST[key]

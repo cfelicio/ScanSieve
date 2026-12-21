@@ -1634,6 +1634,200 @@ def test_download_user_agent_matches_package_version() -> None:
     assert _USER_AGENT == f"ScanSieve/{__version__}"
 
 
+def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-041: Chained SONAME symlinks, 4xx fail-fast, Content-Range validation, cleanup, and safe settings."""
+    import stat
+    from scansieve.ai.runtime import (
+        AI_SETTINGS_KEY,
+        extract_runtime_archive,
+        get_runtime_status,
+        load_ai_settings,
+    )
+
+    # 1. Reverse-ordered chained SONAME symlinks resolve to a working file
+    chained_tar = tmp_path / "chained.tar.gz"
+    with tarfile.open(chained_tar, "w:gz") as tf:
+        link_top = tarfile.TarInfo("build/libllama.so")
+        link_top.type = tarfile.SYMTYPE
+        link_top.linkname = "libllama.so.0"
+        tf.addfile(link_top)
+
+        link_mid = tarfile.TarInfo("build/libllama.so.0")
+        link_mid.type = tarfile.SYMTYPE
+        link_mid.linkname = "libllama.so.0.0.1"
+        tf.addfile(link_mid)
+
+        payload = b"REAL_LIB_DATA"
+        real = tarfile.TarInfo("build/libllama.so.0.0.1")
+        real.size = len(payload)
+        tf.addfile(real, io.BytesIO(payload))
+
+    out_bin = tmp_path / "chained_bin"
+    extract_runtime_archive(chained_tar, out_bin, staging_root=tmp_path / "stage_c")
+    assert (out_bin / "libllama.so").read_bytes() == b"REAL_LIB_DATA"
+    assert (out_bin / "libllama.so.0").read_bytes() == b"REAL_LIB_DATA"
+
+    # 2. Basename collision across directories raises
+    collide_tar = tmp_path / "collide.tar.gz"
+    with tarfile.open(collide_tar, "w:gz") as tf:
+        for rel in ("a/dup.so", "b/dup.so"):
+            info = tarfile.TarInfo(rel)
+            info.size = 3
+            tf.addfile(info, io.BytesIO(b"abc"))
+    with pytest.raises(RuntimeError, match="collision"):
+        extract_runtime_archive(collide_tar, tmp_path / "collide_bin", staging_root=tmp_path / "stage_col")
+
+    # 3. Zip symlink entries are skipped rather than materialized as regular files
+    sym_zip = tmp_path / "sym.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        zi = zipfile.ZipInfo("bin/evil_link")
+        zi.create_system = 3
+        zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(zi, "/etc/passwd")
+        zf.writestr("bin/ok.dll", b"ok")
+    sym_bin = tmp_path / "sym_bin"
+    extract_runtime_archive(sym_zip, sym_bin, staging_root=tmp_path / "stage_sym")
+    assert (sym_bin / "ok.dll").is_file()
+    assert not (sym_bin / "evil_link").exists()
+
+    # 4. HTTP 404 fails fast (1 attempt), bad Content-Range restarts cleanly, corrupt .part retries
+    full_data = b"0123456789ABCDEF" * 16
+    good_sha = hashlib.sha256(full_data).hexdigest()
+    hits = {"missing": 0, "bad_cr": 0}
+
+    class FlakyHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/missing":
+                hits["missing"] += 1
+                self.send_response(404)
+                self.end_headers()
+                return
+            if self.path == "/bad_cr":
+                hits["bad_cr"] += 1
+                if self.headers.get("Range") and hits["bad_cr"] == 1:
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes 0-{len(full_data) - 1}/{len(full_data)}")
+                    self.send_header("Content-Length", str(len(full_data)))
+                    self.end_headers()
+                    self.wfile.write(full_data)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(full_data)))
+                self.end_headers()
+                self.wfile.write(full_data)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv = _FastLoopbackServer(("127.0.0.1", 0), FlakyHandler)
+    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th.start()
+    try:
+        port = int(srv.server_address[1])
+        base = f"http://127.0.0.1:{port}"
+        with pytest.raises(RuntimeError, match="HTTP 404"):
+            download_file_with_resume(f"{base}/missing", tmp_path / "m.bin", max_retries=3)
+        assert hits["missing"] == 1
+
+        dest_cr = tmp_path / "cr.bin"
+        dest_cr.with_name(".cr.bin.part").write_bytes(full_data[:10])
+        download_file_with_resume(
+            f"{base}/bad_cr",
+            dest_cr,
+            expected_sha256=good_sha,
+            expected_size=len(full_data),
+        )
+        assert dest_cr.read_bytes() == full_data
+
+        dest_corrupt = tmp_path / "corrupt.bin"
+        dest_corrupt.with_name(".corrupt.bin.part").write_bytes(b"X" * len(full_data))
+        download_file_with_resume(
+            f"{base}/bad_cr",
+            dest_corrupt,
+            expected_sha256=good_sha,
+            expected_size=len(full_data),
+        )
+        assert dest_corrupt.read_bytes() == full_data
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=3.0)
+
+    # 5. Corrupt settings preserve safe mode instead of resetting to managed
+    data_dir = tmp_path / "safe_settings"
+    paths = get_app_paths(data_dir)
+    paths.ensure_dirs()
+    init_schema(paths.db_path)
+    repo = CatalogRepository(paths.db_path)
+    repo.set_setting(AI_SETTINGS_KEY, {"mode": "disabled", "confidence_threshold": "not-a-float"})
+    assert load_ai_settings(repo).mode == "disabled"
+    repo.set_setting(AI_SETTINGS_KEY, {"mode": "external", "ctx_size": 999999})
+    assert load_ai_settings(repo).mode == "external"
+    repo.set_setting(AI_SETTINGS_KEY, "corrupt-scalar")
+    assert load_ai_settings(repo).mode == "disabled"
+
+    # 6. get_runtime_status does not write to SQLite on a fresh DB
+    fresh_paths = get_app_paths(tmp_path / "fresh_ro")
+    fresh_paths.ensure_dirs()
+    init_schema(fresh_paths.db_path)
+    fresh_repo = CatalogRepository(fresh_paths.db_path)
+    exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    (fresh_paths.runtime_bin_dir / exe_name).write_bytes(b"bin")
+    q_spec = manifest.get_model_profile("quality")
+    (fresh_paths.runtime_models_dir / q_spec.model_file.filename).write_bytes(b"gguf")
+    (fresh_paths.runtime_models_dir / q_spec.mmproj_file.filename).write_bytes(b"mmproj")
+    st = get_runtime_status(fresh_paths, fresh_repo)
+    assert st["settings"]["model_profile"] == "quality"
+    assert fresh_repo.get_setting(AI_SETTINGS_KEY) is None
+
+    # 7. Extraction failure removes downloaded archive temp file
+    bad_arc_paths = get_app_paths(tmp_path / "extract_fail")
+    bad_arc_paths.ensure_dirs()
+    init_schema(bad_arc_paths.db_path)
+    bad_zip = tmp_path / "bad_runtime.zip"
+    bad_zip.write_bytes(b"not-a-zip")
+    import scansieve.ai.runtime as rt_mod
+
+    fake_spec = manifest.RuntimeBinarySpec(
+        id="test-bad",
+        os_name="windows" if sys.platform == "win32" else "linux",
+        arch="x64",
+        backend="cpu",
+        release_tag="b12780",
+        executable_name=exe_name,
+        archive=manifest.ArchiveSpec(
+            filename="bad_runtime.zip",
+            url="http://127.0.0.1:9/bad_runtime.zip",
+            sha256=hashlib.sha256(b"not-a-zip").hexdigest(),
+            size_bytes=len(b"not-a-zip"),
+        ),
+    )
+    monkeypatch.setattr(rt_mod, "get_runtime_spec", lambda *_a, **_kw: fake_spec)
+    monkeypatch.setattr(
+        rt_mod,
+        "download_file_with_resume",
+        lambda _url, dest, **_kw: (dest.write_bytes(b"not-a-zip"), dest)[1],
+    )
+    with pytest.raises(zipfile.BadZipFile):
+        download_runtime_and_model(paths=bad_arc_paths, backend="cpu", model_profile="lite")
+    assert not (bad_arc_paths.runtime_tmp_dir / "bad_runtime.zip").exists()
+
+    # 8. Explicit backend skips host GPU probes
+    def _boom(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("GPU probe should not run for explicit backend")
+
+    monkeypatch.setattr(manifest, "_probe_nvidia_gpu", _boom)
+    monkeypatch.setattr(manifest, "_probe_vulkan", _boom)
+    cpu_spec = manifest.get_runtime_spec("cpu", os_name="linux", arch="x64")
+    assert cpu_spec.backend == "cpu"
+    assert cpu_spec.os_name == "linux"
+
+
 
 
 
