@@ -472,6 +472,14 @@ class CatalogRepository:
                 ).fetchall()
         return [dict(r) for r in rows]
 
+    def count_active_jobs(self) -> int:
+        """Count all queued/running jobs across the full jobs table."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM jobs WHERE status IN ('queued', 'running')"
+            ).fetchone()
+        return int(row["c"] if row is not None else 0)
+
     def get_status_summary(self) -> dict[str, Any]:
         """Return aggregate counts of roots, source files, frames, and recent errors."""
         with self.connection() as conn:
@@ -931,9 +939,14 @@ class CatalogRepository:
         *,
         root_id: int | None = None,
         folder: str | None = None,
+        exact_folder: bool = False,
     ) -> dict[str, int]:
         """Compute smart-filter badge counts over active source frames."""
-        where_sql, params = self._build_frame_where(root_id=root_id, folder=folder)
+        where_sql, params = self._build_frame_where(
+            root_id=root_id,
+            folder=folder,
+            exact_folder=exact_folder,
+        )
         with self.connection() as conn:
             row = conn.execute(
                 f"""

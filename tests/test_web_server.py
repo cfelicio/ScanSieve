@@ -823,6 +823,81 @@ def test_thumbnail_cache_invalidates_on_revision_and_isolates_app_paths(tmp_path
     assert len(cache._entries) == 0
 
 
+def test_http_framing_rest_validation_and_fs_guards(tmp_path: Path) -> None:
+    """AUD-038: Reject chunked/malformed Content-Length, bad JSON types, unbounded workers, reserved mkdir."""
+    from scansieve.web.fs import create_directory
+
+    with running_server(tmp_path / "sec_data") as (_, port):
+        # Security headers present
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/", headers={"Host": f"127.0.0.1:{port}"})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 200
+        assert resp.getheader("X-Frame-Options") == "DENY"
+        assert "frame-ancestors 'none'" in (resp.getheader("Content-Security-Policy") or "")
+        conn.close()
+
+        # Transfer-Encoding rejected (501)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/jobs/analyze-geometry",
+            body=b"0\r\n\r\n",
+            headers={
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "Transfer-Encoding": "chunked",
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 501
+        conn.close()
+
+        # Non-digit Content-Length ("1_0") rejected (400)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", "/api/jobs/analyze-geometry")
+        conn.putheader("Host", f"127.0.0.1:{port}")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", "1_0")
+        conn.endheaders()
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 400
+        conn.close()
+
+        # Unbounded workers & string frame_ids & string bool rejected (400)
+        st_w, _ = _http_json(
+            port,
+            "POST",
+            "/api/exports",
+            body={"destination_path": str(tmp_path / "o"), "workers": 10000},
+        )
+        assert st_w == 400
+        st_ids, _ = _http_json(
+            port,
+            "POST",
+            "/api/export/preview",
+            body={"destination_path": str(tmp_path / "o"), "frame_ids": "123"},
+        )
+        assert st_ids == 400
+        st_b, _ = _http_json(
+            port,
+            "POST",
+            "/api/jobs/analyze-geometry",
+            body={"recompute": "false"},
+        )
+        assert st_b == 400
+
+    # fs.create_directory guards reserved Windows names and control chars
+    with pytest.raises(ValueError, match="reserved"):
+        create_directory(tmp_path, "CON .txt")
+    with pytest.raises(ValueError, match="control"):
+        create_directory(tmp_path, "bad\nname")
+
+
+
 
 
 
