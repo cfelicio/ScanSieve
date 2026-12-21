@@ -22,10 +22,10 @@ pyinstaller-hooks-contrib==2026.10
 pytest==9.2.0
 pywin32-ctypes==0.2.3 ; sys_platform == "win32"
 rich==15.0.0
-ruff==0.17.6
+ruff==0.17.8
 setuptools==84.2.1
 shellingham==1.5.4
-tifffile==2026.11.16
-typer==0.29.3
+tifffile==2026.12.12
+typer==0.29.5
 typing-inspection==0.4.5
 typing_extensions==4.16.0
