@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -13,6 +15,8 @@ import tifffile
 from PIL import Image, ImageCms
 
 from scansieve.config import PREVIEW_JPEG_MAX_EDGE, PREVIEW_JPEG_QUALITY, PROXY_MAX_EDGE
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -71,8 +75,11 @@ def to_srgb_uint8(arr: np.ndarray, icc_bytes: bytes | None = None) -> Image.Imag
             flags=ImageCms.Flags.BLACKPOINTCOMPENSATION,
         )
         return converted if converted is not None else pil_img
-    except (ImageCms.PyCMSError, OSError, ValueError):
-        # Fallback cleanly if embedded profile is malformed or non-RGB
+    except (ImageCms.PyCMSError, OSError, ValueError) as exc:
+        logger.warning(
+            "Embedded ICC to sRGB conversion failed (%s); falling back to untagged RGB pixels",
+            exc,
+        )
         return pil_img
 
 
@@ -91,7 +98,7 @@ def _resize_max_edge(arr: np.ndarray, max_edge: int) -> np.ndarray:
 
 def _atomic_write_bytes(dest: Path, data: bytes) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp.write_bytes(data)
         tmp.replace(dest)

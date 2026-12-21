@@ -1937,6 +1937,64 @@ def test_llama_server_manager_races_backend_override_and_log_cleanup(
         assert p.poll() is not None
 
 
+def test_load_frame_working_srgb_gray_preview_icc_and_positive_recipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-044: 2D gray without proxy, sRGB preview fallback skips ICC, positive manual sliders apply."""
+    import scansieve.ai.analyzer as az_mod
+    from scansieve.imaging.pipeline import FrameRecipe
+    import tifffile
+
+    paths = get_app_paths(tmp_path / "vlm_prep")
+    paths.ensure_dirs()
+    gray_src = tmp_path / "gray.tif"
+    tifffile.imwrite(gray_src, np.full((48, 64), 32000, dtype=np.uint16), photometric="minisblack", metadata=None)
+
+    base_row = {
+        "id": 1,
+        "proxy_rel_path": None,
+        "abs_path_norm": str(gray_src),
+        "preview_rel_path": None,
+        "frame_index": 0,
+        "crop_x": 0.0,
+        "crop_y": 0.0,
+        "crop_w": 1.0,
+        "crop_h": 1.0,
+        "deskew_deg": 0.0,
+        "crop_confidence": 1.0,
+        "is_bw": 1,
+        "recipe_json": FrameRecipe(invert_negative=False, auto_levels=False, exposure_ev=1.5).model_dump_json(),
+        "icc_bytes": b"dummy-icc",
+    }
+    captured_icc: list[bytes | None] = []
+    orig_to_srgb = az_mod.to_srgb_uint8
+
+    def _spy_srgb(arr: np.ndarray, icc_bytes: bytes | None = None) -> Image.Image:
+        captured_icc.append(icc_bytes)
+        return orig_to_srgb(arr, None)
+
+    monkeypatch.setattr(az_mod, "to_srgb_uint8", _spy_srgb)
+    # 1. 2D grayscale source renders without crashing and applies manual exposure_ev
+    img_pos = az_mod._load_frame_working_srgb(paths, base_row)
+    assert img_pos.mode == "RGB"
+    assert captured_icc[-1] == b"dummy-icc"
+    # Exposure +1.5 EV must brighten mid-gray significantly over ~125
+    assert np.asarray(img_pos).mean() > 180
+
+    # 2. Missing proxy + missing source -> falls back to sRGB preview with icc_bytes=None
+    prev_rel = "previews/fallback.jpg"
+    prev_abs = paths.data_dir / prev_rel
+    prev_abs.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 48), (120, 120, 120)).save(prev_abs, format="JPEG")
+    prev_row = dict(base_row)
+    prev_row["abs_path_norm"] = str(tmp_path / "missing.tif")
+    prev_row["preview_rel_path"] = prev_rel
+    prev_row["recipe_json"] = FrameRecipe(invert_negative=False, auto_levels=False, exposure_ev=0.0).model_dump_json()
+    img_fb = az_mod._load_frame_working_srgb(paths, prev_row)
+    assert img_fb.mode == "RGB"
+    assert captured_icc[-1] is None
+
+
 
 
 

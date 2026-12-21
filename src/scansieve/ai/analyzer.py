@@ -387,6 +387,7 @@ def _load_frame_working_srgb(
     proxy_abs = (paths.data_dir / str(proxy_rel)) if proxy_rel else None
     abs_path = Path(str(row["abs_path_norm"]))
 
+    used_srgb_preview = False
     if proxy_abs is not None and proxy_abs.is_file():
         src_arr = load_proxy_image(proxy_abs)
     elif abs_path.is_file():
@@ -398,13 +399,22 @@ def _load_frame_working_srgb(
             raise FileNotFoundError(f"No accessible proxy, source, or preview for frame {row['id']}")
         with Image.open(preview_abs) as im:
             src_arr = np.asarray(im.convert("RGB"), dtype=np.uint8)
+        used_srgb_preview = True
 
-    if src_arr.dtype == np.uint16:
-        f32 = src_arr[..., :3].astype(np.float32) / 65535.0
-    elif src_arr.dtype == np.uint8:
-        f32 = src_arr[..., :3].astype(np.float32) / 255.0
+    if src_arr.ndim == 2:
+        src_rgb = np.stack([src_arr, src_arr, src_arr], axis=-1)
+    elif src_arr.ndim == 3 and src_arr.shape[2] == 1:
+        ch0 = src_arr[..., 0]
+        src_rgb = np.stack([ch0, ch0, ch0], axis=-1)
     else:
-        f32 = np.clip(src_arr[..., :3].astype(np.float32), 0.0, 1.0)
+        src_rgb = src_arr[..., :3]
+
+    if src_rgb.dtype == np.uint16:
+        f32 = src_rgb.astype(np.float32) / 65535.0
+    elif src_rgb.dtype == np.uint8:
+        f32 = src_rgb.astype(np.float32) / 255.0
+    else:
+        f32 = np.clip(src_rgb.astype(np.float32), 0.0, 1.0)
 
     # Always analyze at rotation_deg=0 so predicted rotation_deg is absolute relative to raw scan
     geom = FrameGeometry(
@@ -419,11 +429,13 @@ def _load_frame_working_srgb(
     )
     cropped_f32 = apply_geometry_f32(f32, geom)
     recipe = FrameRecipe.from_json_str(row["recipe_json"])
-    if recipe.invert_negative or recipe.auto_levels:
-        cropped_f32 = apply_recipe(cropped_f32, recipe, is_bw=bool(row["is_bw"]))
+    cropped_f32 = apply_recipe(cropped_f32, recipe, is_bw=bool(row["is_bw"]))
 
-    icc_raw = row["icc_bytes"]
-    icc_bytes = bytes(icc_raw) if icc_raw is not None else None
+    if used_srgb_preview:
+        icc_bytes = None
+    else:
+        icc_raw = row["icc_bytes"]
+        icc_bytes = bytes(icc_raw) if icc_raw is not None else None
     return to_srgb_uint8(cropped_f32, icc_bytes)
 
 

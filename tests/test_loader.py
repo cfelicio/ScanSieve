@@ -227,3 +227,76 @@ def test_unsupported_extension_raises(tmp_path: Path) -> None:
     bad.write_bytes(b"not a tiff")
     with pytest.raises(ValueError, match="Unsupported scan extension"):
         inspect_file(bad)
+
+
+def test_loader_rejects_unsupported_formats_handles_bool_resunit_and_be_u16(tmp_path: Path) -> None:
+    """AUD-044: Explicit errors for float/signed/CMYK/gray+alpha; bool->0/255; ResolutionUnit=1->None; >u2 ok."""
+    # 1. Float32 TIFF rejected explicitly instead of silent truncation
+    flt = tmp_path / "float32.tif"
+    tifffile.imwrite(flt, np.full((16, 16, 3), 0.5, dtype=np.float32), photometric="rgb", metadata=None)
+    with pytest.raises(ValueError, match="floating-point"):
+        load_full_image(flt)
+
+    # 2. Signed int16 TIFF rejected explicitly
+    s16 = tmp_path / "signed16.tif"
+    tifffile.imwrite(s16, np.full((16, 16, 3), -10, dtype=np.int16), photometric="rgb", metadata=None)
+    with pytest.raises(ValueError, match="signed integer"):
+        load_full_image(s16)
+
+    # 3. 2-channel gray+alpha rejected explicitly
+    ga = tmp_path / "gray_alpha.tif"
+    tifffile.imwrite(
+        ga,
+        np.full((16, 16, 2), 1200, dtype=np.uint16),
+        photometric="minisblack",
+        extrasamples=["unassalpha"],
+        metadata=None,
+    )
+    with pytest.raises(ValueError, match="2-channel"):
+        load_full_image(ga)
+
+    # 4. CMYK rejected explicitly and not flagged as IR
+    cmyk = tmp_path / "cmyk.tif"
+    tifffile.imwrite(
+        cmyk,
+        np.full((16, 16, 4), 100, dtype=np.uint8),
+        photometric="separated",
+        metadata=None,
+    )
+    meta_cmyk = inspect_file(cmyk)
+    assert meta_cmyk.has_ir_channel is False
+    with pytest.raises(ValueError, match="CMYK"):
+        load_full_image(cmyk)
+
+    # 5. Bilevel bool expands to 0/255 uint8
+    bilevel = tmp_path / "bilevel.tif"
+    mask = np.zeros((8, 8), dtype=np.bool_)
+    mask[0, 0] = True
+    tifffile.imwrite(bilevel, mask, photometric="minisblack", metadata=None)
+    arr_bi, _ = load_full_image(bilevel)
+    assert arr_bi.dtype == np.uint8
+    assert int(arr_bi[0, 0]) == 255
+    assert int(arr_bi[1, 1]) == 0
+
+    # 6. ResolutionUnit=1 (NONE) returns dpi_x/dpi_y = None
+    no_unit = tmp_path / "res_none.tif"
+    tifffile.imwrite(
+        no_unit,
+        np.full((16, 16, 3), 1000, dtype=np.uint16),
+        photometric="rgb",
+        resolution=(1, 1),
+        resolutionunit="NONE",
+        metadata=None,
+    )
+    meta_nu = inspect_file(no_unit)
+    assert meta_nu.dpi_x is None
+    assert meta_nu.dpi_y is None
+
+    # 7. Big-endian uint16 TIFF loads cleanly in native byte order
+    be = tmp_path / "be16.tif"
+    be_arr = np.full((16, 16, 3), 40000, dtype=">u2")
+    tifffile.imwrite(be, be_arr, byteorder=">", photometric="rgb", metadata=None)
+    loaded_be, _ = load_full_image(be)
+    assert loaded_be.dtype == np.uint16
+    assert loaded_be.dtype.isnative
+    assert int(loaded_be[0, 0, 0]) == 40000

@@ -147,8 +147,7 @@ def _encode_srgb_jpeg_from_f32(
     *,
     quality: int = 90,
 ) -> bytes:
-    u16 = np.clip(np.round(np.clip(arr_f32, 0.0, 1.0) * 65535.0), 0, 65535).astype(np.uint16)
-    pil_img: Image.Image = to_srgb_uint8(u16, icc_bytes)
+    pil_img: Image.Image = to_srgb_uint8(arr_f32, icc_bytes)
     buf = io.BytesIO()
     pil_img.save(
         buf,

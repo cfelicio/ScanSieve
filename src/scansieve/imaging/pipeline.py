@@ -279,14 +279,11 @@ def compute_before_after(
     jpeg_quality: int = 90,
 ) -> tuple[bytes, bytes]:
     """Return (before_jpeg_bytes, after_jpeg_bytes) color-managed to sRGB."""
-    f32, orig_dtype = _to_float32_rgb(proxy_u16)
+    f32, _orig_dtype = _to_float32_rgb(proxy_u16)
     before_f32 = apply_geometry_f32(f32, frame_geom)
     after_f32 = apply_recipe(before_f32, recipe, is_bw=is_bw)
 
-    before_arr = _from_float32_rgb(before_f32, orig_dtype)
-    after_arr = _from_float32_rgb(after_f32, orig_dtype)
-
     return (
-        _encode_srgb_jpeg(before_arr, icc_bytes, quality=jpeg_quality),
-        _encode_srgb_jpeg(after_arr, icc_bytes, quality=jpeg_quality),
+        _encode_srgb_jpeg(before_f32, icc_bytes, quality=jpeg_quality),
+        _encode_srgb_jpeg(after_f32, icc_bytes, quality=jpeg_quality),
     )

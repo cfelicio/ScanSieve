@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -160,7 +161,7 @@ def _detect_edge_border_indices(
     top_ref, top_uni = _edge_ref(lum[:strip_h, :])
     bot_ref, bot_uni = _edge_ref(lum[h - strip_h :, :])
 
-    def _scan_inward(length: int, max_scan: int, get_line: callable, ref: float, uni: bool) -> tuple[int, bool]:
+    def _scan_inward(length: int, max_scan: int, get_line: Callable, ref: float, uni: bool) -> tuple[int, bool]:
         border_px = 0
         # Allow a tiny 1-px dust glitch inside a border if followed by >= 2 border lines
         consec_non_border = 0
@@ -469,7 +470,7 @@ def _trim_residual_edge_slivers(
     max_x_trim = max(2, int(crop_w * 0.035))
     max_y_trim = max(2, int(crop_h * 0.035))
 
-    def _trim_side(max_trim: int, get_line: callable, inner_slice: np.ndarray) -> int:
+    def _trim_side(max_trim: int, get_line: Callable, inner_slice: np.ndarray) -> int:
         if inner_slice.size == 0:
             return 0
         inner_med = float(np.median(inner_slice))
@@ -927,18 +928,24 @@ def _force_split_halves(
 
     if ww >= wh:
         # Search middle 30%..70% for the minimum-contrast/darkest valley column
-        lo = int(ww * 0.30)
-        hi = int(ww * 0.70)
-        col_energy = np.std(lum, axis=0) + np.mean(lum, axis=0)
-        split_col = lo + int(np.argmin(col_energy[lo:hi]))
-        split_x = int(round((split_col / float(ww)) * w))
+        if ww < 4:
+            split_x = max(1, w // 2)
+        else:
+            lo = int(ww * 0.30)
+            hi = max(lo + 1, int(ww * 0.70))
+            col_energy = np.std(lum, axis=0) + np.mean(lum, axis=0)
+            split_col = lo + int(np.argmin(col_energy[lo:hi]))
+            split_x = max(1, min(w - 1, int(round((split_col / float(ww)) * w))))
         boxes = [(0, 0, split_x, h), (split_x, 0, w, h)]
     else:
-        lo = int(wh * 0.30)
-        hi = int(wh * 0.70)
-        row_energy = np.std(lum, axis=1) + np.mean(lum, axis=1)
-        split_row = lo + int(np.argmin(row_energy[lo:hi]))
-        split_y = int(round((split_row / float(wh)) * h))
+        if wh < 4:
+            split_y = max(1, h // 2)
+        else:
+            lo = int(wh * 0.30)
+            hi = max(lo + 1, int(wh * 0.70))
+            row_energy = np.std(lum, axis=1) + np.mean(lum, axis=1)
+            split_row = lo + int(np.argmin(row_energy[lo:hi]))
+            split_y = max(1, min(h - 1, int(round((split_row / float(wh)) * h))))
         boxes = [(0, 0, w, split_y), (0, split_y, w, h)]
 
     frames: list[FrameGeometry] = []

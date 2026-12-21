@@ -53,3 +53,14 @@ def test_generate_previews_creates_srgb_jpeg_and_16bit_proxy(tmp_path: Path) -> 
     assert proxy_arr.dtype == np.uint16
     assert proxy_arr.shape == (600, 1200, 3)
     assert int(proxy_arr[..., 0].mean()) > 40000
+
+
+def test_to_srgb_uint8_warns_on_corrupt_icc(caplog) -> None:
+    """AUD-044: Corrupt ICC profile fallback must log a warning instead of failing silently."""
+    import logging
+
+    sample = np.full((8, 8, 3), 0.5, dtype=np.float32)
+    with caplog.at_level(logging.WARNING, logger="scansieve.imaging.color"):
+        out = to_srgb_uint8(sample, icc_bytes=b"not-a-valid-icc-profile")
+    assert out.mode == "RGB"
+    assert any("ICC to sRGB conversion failed" in rec.message for rec in caplog.records)

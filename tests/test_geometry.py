@@ -290,3 +290,13 @@ def test_conflicting_border_tilt_flags_ambiguous_skew() -> None:
     assert AMBIGUOUS_SKEW_REASON == "ambiguous_skew"
 
 
+def test_force_split_halves_handles_tiny_images() -> None:
+    """AUD-044: _force_split_halves must not crash with empty argmin slice on <4px images."""
+    from scansieve.imaging.geometry import _force_split_halves
+
+    tiny = np.full((3, 3, 3), 0.5, dtype=np.float32)
+    frames = _force_split_halves(tiny, inset_pct=0.013, max_deskew_deg=5.0)
+    assert len(frames) == 2
+    assert all(0.0 <= f.crop_x < 1.0 and f.crop_w > 0.0 for f in frames)
+
+

@@ -123,8 +123,17 @@ def _parse_rational(value: Any) -> float | None:
     return None
 
 
+def _safe_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _to_dpi(raw_res: float | None, res_unit: int | None) -> float | None:
-    if raw_res is None:
+    if raw_res is None or res_unit == 1:
         return None
     if res_unit == 3:
         # TIFF ResolutionUnit 3 = centimeters -> convert px/cm to DPI
@@ -136,7 +145,14 @@ def _iter_planes(
     page: tifffile.TiffPage,
     root_index: int,
     subifd_path: tuple[int, ...],
+    seen: set[int] | None = None,
 ) -> list[_CandidatePlane]:
+    visited = seen if seen is not None else set()
+    page_key = int(getattr(page, "offset", 0) or 0) or id(page)
+    if page_key in visited:
+        return []
+    visited.add(page_key)
+
     planes: list[_CandidatePlane] = []
     width = int(getattr(page, "imagewidth", 0) or 0)
     height = int(getattr(page, "imagelength", 0) or 0)
@@ -165,7 +181,7 @@ def _iter_planes(
     if subpages:
         for idx, subpage in enumerate(subpages):
             if isinstance(subpage, tifffile.TiffPage):
-                planes.extend(_iter_planes(subpage, root_index, (*subifd_path, idx)))
+                planes.extend(_iter_planes(subpage, root_index, (*subifd_path, idx), visited))
     return planes
 
 
@@ -186,7 +202,8 @@ def _select_best_plane(tif: tifffile.TiffFile) -> tuple[_CandidatePlane, list[_C
 
 
 def _detect_ir_channel(best: _CandidatePlane, all_planes: list[_CandidatePlane]) -> bool:
-    if best.channels == 4:
+    photometric = _safe_int(_get_tag_value(best.page, "PhotometricInterpretation"))
+    if best.channels == 4 and photometric != 5:  # 5 = CMYK (SEPARATED), not RGBI
         return True
     for plane in all_planes:
         if plane is best:
@@ -210,15 +227,18 @@ def _format_ifd_label(root_index: int, subifd_path: tuple[int, ...]) -> str:
 
 def _extract_meta(path: Path, tif: tifffile.TiffFile, inspect_ms: float, load_ms: float = 0.0) -> tuple[_CandidatePlane, ImageMeta]:
     best, all_planes = _select_best_plane(tif)
-    root_page = tif.pages[0]
-    if not isinstance(root_page, tifffile.TiffPage):
-        root_page = best.page
+    branch_root = tif.pages[best.root_index] if 0 <= best.root_index < len(tif.pages) else best.page
+    if not isinstance(branch_root, tifffile.TiffPage):
+        branch_root = best.page
+    file_root = tif.pages[0] if len(tif.pages) > 0 and isinstance(tif.pages[0], tifffile.TiffPage) else branch_root
     sel_page = best.page
 
     def _inherit(tag_key: str | int) -> Any:
         val = _get_tag_value(sel_page, tag_key)
-        if val is None and sel_page is not root_page:
-            val = _get_tag_value(root_page, tag_key)
+        if val is None and sel_page is not branch_root:
+            val = _get_tag_value(branch_root, tag_key)
+        if val is None and file_root is not sel_page and file_root is not branch_root:
+            val = _get_tag_value(file_root, tag_key)
         return val
 
     raw_icc = _inherit(ICC_PROFILE_TAG)
@@ -232,17 +252,21 @@ def _extract_meta(path: Path, tif: tifffile.TiffFile, inspect_ms: float, load_ms
     scan_datetime = normalize_scanner_datetime(raw_dt)
 
     raw_res_unit = _inherit("ResolutionUnit")
-    res_unit = int(raw_res_unit) if raw_res_unit is not None else None
+    res_unit = _safe_int(raw_res_unit)
     raw_xres = _inherit("XResolution")
     raw_yres = _inherit("YResolution")
 
     # Some writers/SubIFDs emit placeholder ResolutionUnit=1 (NONE) with 1/1; prefer root IFD's real DPI.
-    if sel_page is not root_page and res_unit in (None, 1):
-        root_unit = _get_tag_value(root_page, "ResolutionUnit")
-        if root_unit is not None and int(root_unit) in (2, 3):
-            res_unit = int(root_unit)
-            raw_xres = _get_tag_value(root_page, "XResolution") or raw_xres
-            raw_yres = _get_tag_value(root_page, "YResolution") or raw_yres
+    if res_unit in (None, 1):
+        for fallback_page in (branch_root, file_root):
+            if fallback_page is sel_page:
+                continue
+            cand_unit = _safe_int(_get_tag_value(fallback_page, "ResolutionUnit"))
+            if cand_unit in (2, 3):
+                res_unit = cand_unit
+                raw_xres = _get_tag_value(fallback_page, "XResolution") or raw_xres
+                raw_yres = _get_tag_value(fallback_page, "YResolution") or raw_yres
+                break
 
     dpi_x = _to_dpi(_parse_rational(raw_xres), res_unit)
     dpi_y = _to_dpi(_parse_rational(raw_yres), res_unit)
@@ -294,10 +318,34 @@ def inspect_file(path: Path | str) -> ImageMeta:
 
 def _normalize_pixel_array(arr: np.ndarray, page: tifffile.TiffPage, meta: ImageMeta) -> np.ndarray:
     """Normalize layout to (H, W, 3) or (H, W) and preserve native 16-bit/8-bit depth."""
+    photometric = _safe_int(_get_tag_value(page, "PhotometricInterpretation"))
+    if photometric == 5:
+        raise ValueError("Unsupported TIFF photometric interpretation: CMYK (SEPARATED)")
+
+    if np.issubdtype(arr.dtype, np.floating):
+        raise ValueError(f"Unsupported floating-point TIFF dtype: {arr.dtype} (expected uint8 or uint16)")
+    if np.issubdtype(arr.dtype, np.signedinteger):
+        raise ValueError(f"Unsupported signed integer TIFF dtype: {arr.dtype} (expected uint8 or uint16)")
+    if arr.dtype == np.bool_:
+        arr = arr.astype(np.uint8) * 255
+    elif not (arr.dtype.kind == "u" and arr.dtype.itemsize in (1, 2)):
+        raise ValueError(f"Unsupported TIFF pixel dtype: {arr.dtype} (expected uint8 or uint16)")
+
     # Convert planar (C, H, W) to chunky (H, W, C) when PlanarConfiguration == 2.
-    planar = _get_tag_value(page, "PlanarConfiguration")
-    if arr.ndim == 3 and (planar == 2 or (arr.shape[0] in (1, 3, 4) and arr.shape[2] not in (1, 3, 4))):
+    planar = _safe_int(_get_tag_value(page, "PlanarConfiguration"))
+    if arr.ndim == 3 and (
+        planar == 2
+        or (
+            planar is None
+            and arr.shape[0] in (1, 3, 4)
+            and arr.shape[0] == meta.channels
+            and arr.shape[2] != meta.channels
+        )
+    ):
         arr = np.moveaxis(arr, 0, -1)
+
+    if arr.ndim == 3 and arr.shape[2] == 2:
+        raise ValueError("Unsupported 2-channel TIFF (gray+alpha / gray+IR is not yet supported)")
 
     # Slice RGB cleanly when extra channels (e.g., 4th IR channel) are present.
     if arr.ndim == 3:
