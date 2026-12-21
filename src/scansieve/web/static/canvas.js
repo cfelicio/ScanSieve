@@ -154,6 +154,7 @@ export class ReviewCanvasController {
   }
 
   setMode(mode) {
+    this._dragState = null;
     this.mode = mode;
     this.resetZoom();
     this.draw();
@@ -514,6 +515,7 @@ export class ReviewCanvasController {
 
   _bindEvents() {
     this.canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
       const pt = this._canvasPoint(e);
       if (this.mode === "compare") {
         const bmp = this.afterBitmap || this.beforeBitmap;
@@ -521,7 +523,8 @@ export class ReviewCanvasController {
         const rect = this._computeFitRect(bmp.width, bmp.height);
         const splitX = rect.x + rect.w * this.splitRatio;
         const s = this._uiScale();
-        if (!this.peekBefore && Math.abs(pt.x - splitX) <= 16 * s) {
+        const inVert = pt.y >= rect.y && pt.y <= rect.y + rect.h;
+        if (!this.peekBefore && inVert && Math.abs(pt.x - splitX) <= 16 * s) {
           this._dragState = { type: "divider", rect };
           this.canvas.setPointerCapture(e.pointerId);
           return;
@@ -739,7 +742,8 @@ export class ReviewCanvasController {
       const rect = this._computeFitRect(bmp.width, bmp.height);
       const splitX = rect.x + rect.w * this.splitRatio;
       const s = this._uiScale();
-      if (!this.peekBefore && Math.abs(pt.x - splitX) <= 16 * s) {
+      const inVert = pt.y >= rect.y && pt.y <= rect.y + rect.h;
+      if (!this.peekBefore && inVert && Math.abs(pt.x - splitX) <= 16 * s) {
         this.canvas.style.cursor = "ew-resize";
       } else if (this.zoomScale > 1.02 || this.zoomMode === "actual") {
         this.canvas.style.cursor = "grab";
