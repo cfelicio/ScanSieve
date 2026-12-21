@@ -164,15 +164,16 @@ class AppPaths:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.runtime_bin_dir.mkdir(parents=True, exist_ok=True)
         self.runtime_models_dir.mkdir(parents=True, exist_ok=True)
+        self.runtime_tmp_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
 
 def get_app_paths(data_dir: Path | str | None = None) -> AppPaths:
     """Resolve portable data directory, honoring SCANSIEVE_DATA_DIR if set."""
     if data_dir is not None:
-        base = Path(data_dir)
-    elif env_dir := os.environ.get("SCANSIEVE_DATA_DIR"):
-        base = Path(env_dir)
+        base = Path(data_dir).expanduser()
+    elif (env_dir := os.environ.get("SCANSIEVE_DATA_DIR", "").strip()):
+        base = Path(env_dir).expanduser()
     elif getattr(sys, "frozen", False):
         base = Path(sys.executable).resolve().parent / "data"
     else:

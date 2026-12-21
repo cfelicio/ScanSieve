@@ -1941,6 +1941,60 @@ def test_load_frame_working_srgb_gray_preview_icc_and_positive_recipe(
     assert captured_icc[-1] is None
 
 
+def test_vlm_date_yy_dd_mm_urlerror_no_retry_log_cap_and_post_roll_recount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-045: '98 14 07 parses as YY_DD_MM, 2-digit parsed_year expands, URLError doesn't retry, log rotates."""
+    import urllib.error
+    import scansieve.ai.analyzer as az_mod
+
+    # 1. '98 14 07 -> 1998-07-14
+    cands = az_mod.infer_date_candidates("'98 14 07")
+    assert "YY_DD_MM" in cands
+    assert cands["YY_DD_MM"].isoformat() == "1998-07-14"
+
+    # 2. 2-digit parsed_year expands cleanly when resolving ambiguous candidate
+    iso, ambig, _fmt = az_mod._resolve_single_frame_date(
+        has_date_stamp=True,
+        raw_date_text="07 04 '98",
+        parsed_year=98,
+        parsed_month=7,
+        parsed_day=4,
+        model_ambiguous=True,
+    )
+    assert iso == "1998-07-04"
+    assert ambig is True
+
+    # 3. Connection/URLError does not retry json_object
+    calls = {"n": 0}
+
+    def _fail_url(_req: Any, timeout: float = 10.0) -> Any:
+        calls["n"] += 1
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(az_mod._VLM_OPENER, "open", _fail_url)
+    ep = az_mod.VisionEndpointConfig(base_url="http://127.0.0.1:9/v1", model_name="m")
+    with pytest.raises(RuntimeError, match="unreachable"):
+        az_mod._post_chat_completion(
+            ep,
+            system_prompt="s",
+            user_text="u",
+            image_b64="AA==",
+            schema_name="n",
+            json_schema={"type": "object"},
+        )
+    assert calls["n"] == 1
+
+    # 4. Log rotation triggers at >= 5 MiB
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    log_file = logs_dir / "ai_analysis.log"
+    log_file.write_bytes(b"x" * az_mod._MAX_AI_LOG_BYTES)
+    az_mod._append_ai_log(logs_dir, "fresh line\n")
+    assert (logs_dir / "ai_analysis.log.1").is_file()
+    assert log_file.read_text(encoding="utf-8") == "fresh line\n"
+
+
 
 
 

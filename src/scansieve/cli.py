@@ -113,6 +113,8 @@ def scan(
     typer.echo(f"Errors       : {summary.errors}")
     typer.echo(f"Elapsed      : {summary.elapsed_ms:.2f} ms")
     typer.echo(f"Catalog DB   : {paths.db_path}")
+    if summary.errors > 0 and summary.ingested == 0 and summary.skipped_unchanged == 0:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -128,8 +130,12 @@ def status(
         typer.echo(f"No catalog found at {paths.db_path}")
         return
 
-    repo = CatalogRepository(paths.db_path)
-    summary = repo.get_status_summary()
+    try:
+        repo = CatalogRepository(paths.db_path)
+        summary = repo.get_status_summary()
+    except Exception as exc:
+        typer.secho(f"Failed to read catalog status: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
     roots = summary["roots"]
     sources = summary["source_files"]
     frames = summary["frames"]
@@ -176,12 +182,16 @@ def analyze_geometry_cmd(
         typer.secho(f"No catalog found at {paths.db_path}. Run 'scansieve scan' first.", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
-    summary = analyze_catalog_geometry(
-        paths=paths,
-        workers=workers,
-        recompute=recompute,
-        force_split=force_split,
-    )
+    try:
+        summary = analyze_catalog_geometry(
+            paths=paths,
+            workers=workers,
+            recompute=recompute,
+            force_split=force_split,
+        )
+    except Exception as exc:
+        typer.secho(f"Geometry analysis failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
     typer.echo(f"Active sources : {summary.total_sources}")
     typer.echo(f"Analyzed       : {summary.analyzed} (skipped: {summary.skipped}, errors: {summary.errors})")
     typer.echo(f"Multi-frame    : {summary.multiframe_sources} sources -> {summary.total_frames_written} total frames")
@@ -189,6 +199,8 @@ def analyze_geometry_cmd(
     typer.echo(f"Uninverted neg : {summary.uninverted_frames}")
     typer.echo(f"Needs review   : {summary.needs_review_frames}")
     typer.echo(f"Elapsed        : {summary.elapsed_ms:.2f} ms")
+    if summary.errors > 0 and summary.analyzed == 0:
+        raise typer.Exit(code=1)
 
 
 @app.command("test-render")
@@ -213,48 +225,54 @@ def test_render_cmd(
         typer.secho(f"No catalog found at {paths.db_path}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
-    repo = CatalogRepository(paths.db_path)
-    row = repo.get_frame_with_source(frame_id)
-    if row is None:
-        typer.secho(f"Frame {frame_id} not found in catalog.", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=1)
+    try:
+        repo = CatalogRepository(paths.db_path)
+        row = repo.get_frame_with_source(frame_id)
+        if row is None:
+            typer.secho(f"Frame {frame_id} not found in catalog.", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
 
-    proxy_rel = row["proxy_rel_path"]
-    proxy_abs = (paths.data_dir / proxy_rel) if proxy_rel else None
-    if not full_res and proxy_abs is not None and proxy_abs.is_file():
-        img = load_proxy_image(proxy_abs)
-        src_mode = "16-bit proxy"
-    else:
-        img, _ = load_full_image(Path(str(row["abs_path_norm"])))
-        src_mode = "full-res source"
+        proxy_rel = row["proxy_rel_path"]
+        proxy_abs = (paths.data_dir / proxy_rel) if proxy_rel else None
+        if not full_res and proxy_abs is not None and proxy_abs.is_file():
+            img = load_proxy_image(proxy_abs)
+            src_mode = "16-bit proxy"
+        else:
+            img, _ = load_full_image(Path(str(row["abs_path_norm"])))
+            src_mode = "full-res source"
 
-    frame_geom = FrameGeometry(
-        frame_index=int(row["frame_index"]),
-        crop_x=float(row["crop_x"]),
-        crop_y=float(row["crop_y"]),
-        crop_w=float(row["crop_w"]),
-        crop_h=float(row["crop_h"]),
-        deskew_deg=float(row["deskew_deg"]),
-        crop_confidence=float(row["crop_confidence"]),
-        rotation_deg=int(row["rotation_deg"]),
-    )
-    recipe = FrameRecipe.from_json_str(row["recipe_json"])
-    icc_bytes = bytes(row["icc_bytes"]) if row["icc_bytes"] is not None else None
-    is_bw = bool(row["is_bw"])
+        frame_geom = FrameGeometry(
+            frame_index=int(row["frame_index"]),
+            crop_x=float(row["crop_x"]),
+            crop_y=float(row["crop_y"]),
+            crop_w=float(row["crop_w"]),
+            crop_h=float(row["crop_h"]),
+            deskew_deg=float(row["deskew_deg"]),
+            crop_confidence=float(row["crop_confidence"]),
+            rotation_deg=int(row["rotation_deg"]),
+        )
+        recipe = FrameRecipe.from_json_str(row["recipe_json"])
+        icc_bytes = bytes(row["icc_bytes"]) if row["icc_bytes"] is not None else None
+        is_bw = bool(row["is_bw"])
 
-    before_bytes, after_bytes = compute_before_after(
-        img,
-        frame_geom,
-        recipe,
-        icc_bytes=icc_bytes,
-        is_bw=is_bw,
-    )
+        before_bytes, after_bytes = compute_before_after(
+            img,
+            frame_geom,
+            recipe,
+            icc_bytes=icc_bytes,
+            is_bw=is_bw,
+        )
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    before_path = out_dir / "before.jpg"
-    after_path = out_dir / "after.jpg"
-    before_path.write_bytes(before_bytes)
-    after_path.write_bytes(after_bytes)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        before_path = out_dir / "before.jpg"
+        after_path = out_dir / "after.jpg"
+        before_path.write_bytes(before_bytes)
+        after_path.write_bytes(after_bytes)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        typer.secho(f"Render failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
 
     typer.echo(f"Frame ID       : {frame_id} (source_file_id={row['source_file_id']}, index={row['frame_index']})")
     typer.echo(f"Input          : {src_mode} ({img.shape[1]}x{img.shape[0]} {img.dtype})")
@@ -290,7 +308,11 @@ def serve(
     if no_ai:
         typer.echo("AI mode          : disabled (--no-ai)")
     typer.echo("Press Ctrl+C to stop.")
-    run_server(port=port, data_dir=paths.data_dir, open_browser=open_browser, no_ai=no_ai)
+    try:
+        run_server(port=port, data_dir=paths.data_dir, open_browser=open_browser, no_ai=no_ai)
+    except Exception as exc:
+        typer.secho(f"Server failed to start: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @ai_app.command("status")
@@ -302,8 +324,12 @@ def ai_status_cmd(
 ) -> None:
     """Show detected hardware capabilities and local VLM runtime installation status."""
     paths = get_app_paths(data_dir)
-    repo = CatalogRepository(paths.db_path) if paths.db_path.exists() else None
-    st = get_runtime_status(paths, repo)
+    try:
+        repo = CatalogRepository(paths.db_path) if paths.db_path.exists() else None
+        st = get_runtime_status(paths, repo)
+    except Exception as exc:
+        typer.secho(f"Failed to read AI status: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
     hw = st["hardware"]
     inst = st["installed"]
     typer.echo(f"Platform         : {hw['os_name']}/{hw['arch']}")
@@ -394,6 +420,8 @@ def analyze_ai_cmd(
 ) -> None:
     """Detect upright orientation and imprinted quartz dates via local or external VLM."""
     if no_ai:
+        if endpoint:
+            typer.secho("Warning: --endpoint is ignored when --no-ai is set.", fg=typer.colors.YELLOW, err=True)
         typer.echo("AI analysis skipped (--no-ai mode active; non-AI features unaffected).")
         return
 
@@ -421,6 +449,8 @@ def analyze_ai_cmd(
     typer.echo(f"Dated          : {summary.dated_frames} (corner zooms: {summary.corner_zoom_queries}, roll-resolved: {summary.roll_resolved_frames})")
     typer.echo(f"Needs review   : {summary.needs_review_frames}")
     typer.echo(f"Elapsed        : {summary.elapsed_ms:.2f} ms")
+    if summary.errors > 0 and summary.analyzed == 0:
+        raise typer.Exit(code=1)
 
 
 @app.command("export")
@@ -435,7 +465,7 @@ def export_cmd(
     ] = None,
     scope: Annotated[
         str,
-        typer.Option("--scope", help="Frame scope: approved or all (all non-rejected)."),
+        typer.Option("--scope", help="Frame scope: approved, non_rejected, or all."),
     ] = "approved",
     folder_mode: Annotated[
         str,
@@ -444,6 +474,14 @@ def export_cmd(
             help="Folder structure: preserve (default), preserve_by_date, by_date, or custom.",
         ),
     ] = "preserve",
+    dated_template: Annotated[
+        str | None,
+        typer.Option("--dated-template", help="Custom output template for dated frames (with --folder-mode custom)."),
+    ] = None,
+    undated_template: Annotated[
+        str | None,
+        typer.Option("--undated-template", help="Custom output template for undated frames (with --folder-mode custom)."),
+    ] = None,
     masters: Annotated[
         bool,
         typer.Option("--masters/--no-masters", help="Export 16-bit lossless archival TIFF masters."),
@@ -492,6 +530,8 @@ def export_cmd(
         raise typer.Exit(code=1)
 
     if retry is not None:
+        if out is not None:
+            typer.secho("Warning: --out is ignored when --retry is specified.", fg=typer.colors.YELLOW, err=True)
         try:
             summary = retry_export_run(retry, paths=paths, workers=workers)
         except Exception as exc:
@@ -504,18 +544,23 @@ def export_cmd(
 
         resolved_mode = master_mode.strip().lower()
         try:
-            profile = ExportProfile(
-                scope=scope.strip().lower(),  # type: ignore[arg-type]
-                folder_organization=folder_mode.strip().lower(),  # type: ignore[arg-type]
-                export_masters=masters,
-                master_mode=resolved_mode,  # type: ignore[arg-type]
-                master_compression=compression,  # type: ignore[arg-type]
-                export_viewing=viewing,
-                viewing_format=viewing_format,  # type: ignore[arg-type]
-                viewing_quality=quality,
-                viewing_max_edge=max_edge,
-                overwrite=overwrite,
-            )
+            profile_kwargs: dict[str, object] = {
+                "scope": scope.strip().lower(),
+                "folder_organization": folder_mode.strip().lower(),
+                "export_masters": masters,
+                "master_mode": resolved_mode,
+                "master_compression": compression,
+                "export_viewing": viewing,
+                "viewing_format": viewing_format,
+                "viewing_quality": quality,
+                "viewing_max_edge": max_edge,
+                "overwrite": overwrite,
+            }
+            if dated_template is not None:
+                profile_kwargs["dated_template"] = dated_template
+            if undated_template is not None:
+                profile_kwargs["undated_template"] = undated_template
+            profile = ExportProfile(**profile_kwargs)  # type: ignore[arg-type]
             summary = run_export(out, profile, paths=paths, workers=workers)
         except Exception as exc:
             typer.secho(f"Export failed: {exc}", fg=typer.colors.RED, err=True)

@@ -237,3 +237,36 @@ def test_memory_worker_cap_and_tight_deskew_padding() -> None:
     assert out.shape == (160, 240, 3) and out.dtype == np.float32
 
 
+def test_config_env_strip_expanduser_runtime_tmp_and_cli_flags(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """AUD-045: SCANSIEVE_DATA_DIR strips/expands ~, ensure_dirs creates tmp, CLI help & warnings."""
+    from typer.testing import CliRunner
+
+    from scansieve.cli import app
+    from scansieve.config import get_app_paths
+
+    runner = CliRunner()
+
+    monkeypatch.setenv("SCANSIEVE_DATA_DIR", "  ~/scansieve_test_env  ")
+    env_paths = get_app_paths()
+    assert env_paths.data_dir == (Path.home() / "scansieve_test_env").resolve()
+
+    paths = get_app_paths(tmp_path / "dirs_check")
+    paths.ensure_dirs()
+    assert paths.runtime_tmp_dir.is_dir()
+
+    help_res = runner.invoke(app, ["export", "--help"])
+    assert help_res.exit_code == 0
+    assert "non_rejected" in help_res.stdout
+    assert "--dated-template" in help_res.stdout
+    assert "--undated-template" in help_res.stdout
+
+    noai_res = runner.invoke(
+        app,
+        ["analyze-ai", "--no-ai", "--endpoint", "http://127.0.0.1:8080/v1"],
+    )
+    assert noai_res.exit_code == 0
+    assert "ignored" in noai_res.output.lower()
+
+

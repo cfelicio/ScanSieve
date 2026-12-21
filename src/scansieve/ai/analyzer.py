@@ -711,7 +711,10 @@ def _post_chat_completion(
                 last_err = RuntimeError(f"HTTP 400: {err_body}")
                 continue
             raise RuntimeError(f"VLM endpoint HTTP {http_err.code}: {err_body}") from http_err
-        except (urllib.error.URLError, json.JSONDecodeError, KeyError, IndexError, ValueError) as exc:
+        except urllib.error.URLError as exc:
+            safe_msg = _redact_error_text(str(exc), endpoint.api_key)
+            raise RuntimeError(f"VLM endpoint unreachable: {safe_msg}") from exc
+        except (json.JSONDecodeError, KeyError, IndexError, ValueError) as exc:
             last_err = exc
             if idx == 0:
                 continue
@@ -793,8 +796,9 @@ def infer_date_candidates(raw_text: str | None) -> dict[str, dt.date]:
             if is_valid_calendar_date(y0, t1.value, t2.value):
                 candidates["YY_MM_DD"] = dt.date(y0, t1.value, t2.value)
             if is_valid_calendar_date(y0, t2.value, t1.value) and t1.value != t2.value:
-                # Keep YY_DD_MM only as a secondary ambiguity marker when both month/day <= 12
-                if t1.value <= 12 and t2.value <= 12:
+                # Include YY_DD_MM as an ambiguity marker when both <= 12, or as the valid candidate
+                # when YY_MM_DD is impossible (e.g. '98 14 07 -> 1998-07-14).
+                if (t1.value <= 12 and t2.value <= 12) or "YY_MM_DD" not in candidates:
                     candidates["YY_DD_MM"] = dt.date(y0, t2.value, t1.value)
 
     # MM DD YY and DD MM YY (when t2 is plausibly the year and t0 isn't forced year)
@@ -845,8 +849,9 @@ def _resolve_single_frame_date(
 
         # Multiple valid interpretations exist (e.g. 07 04 '98, or '98 07 04 flagged ambiguous)
         # Prefer VLM's parsed date as tentative ISO if valid, else first candidate, while marking ambiguous=True
-        if is_valid_calendar_date(parsed_year, parsed_month, parsed_day):
-            tentative = dt.date(int(parsed_year), int(parsed_month), int(parsed_day))  # type: ignore[arg-type]
+        norm_parsed_y = expand_two_digit_year(parsed_year) if parsed_year is not None else None
+        if is_valid_calendar_date(norm_parsed_y, parsed_month, parsed_day):
+            tentative = dt.date(int(norm_parsed_y), int(parsed_month), int(parsed_day))  # type: ignore[arg-type]
             for fmt, cand in candidates.items():
                 if cand == tentative:
                     return tentative.isoformat(), True, None
@@ -1118,12 +1123,10 @@ def disambiguate_roll_dates(
                         reasons = [str(r) for r in json.loads(row["review_reasons_json"] or "[]")]
                     except (TypeError, json.JSONDecodeError):
                         reasons = []
-                    # Only clear ambiguous_date if confidence isn't low or format resolution resolves it cleanly
+                    # Only clear ambiguous_date when OCR confidence meets the configured threshold
                     new_reasons = [r for r in reasons if r != REVIEW_REASON_AMBIGUOUS_DATE]
                     if cur_conf < confidence_threshold and REVIEW_REASON_AMBIGUOUS_DATE not in new_reasons:
-                        # Keep review flag only if raw OCR confidence itself was very low (< 0.5)
-                        if cur_conf < 0.5:
-                            new_reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
+                        new_reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
                     note_suffix = f"Resolved {dominant_fmt} from roll"
                     existing_note = row["vlm_notes"]
                     new_note = f"{existing_note}; {note_suffix}" if existing_note else note_suffix
@@ -1286,6 +1289,22 @@ def _format_duration_short(seconds: float) -> str:
     return f"{secs}s"
 
 
+_MAX_AI_LOG_BYTES = 5 * 1024 * 1024  # 5 MiB rotation cap
+
+
+def _append_ai_log(logs_dir: Path, line: str) -> None:
+    try:
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = logs_dir / "ai_analysis.log"
+        if log_path.is_file() and log_path.stat().st_size >= _MAX_AI_LOG_BYTES:
+            backup = logs_dir / "ai_analysis.log.1"
+            log_path.replace(backup)
+        with log_path.open("a", encoding="utf-8") as lf:
+            lf.write(line)
+    except OSError:
+        pass
+
+
 def analyze_catalog_vlm(
     *,
     paths: AppPaths | None = None,
@@ -1363,6 +1382,7 @@ def analyze_catalog_vlm(
     zoom_count = 0
     needs_review_frames = 0
     touched_folders: set[tuple[int, str]] = set()
+    analyzed_frame_ids: list[int] = []
     was_cancelled = False
 
     def _is_cancelled() -> bool:
@@ -1372,7 +1392,12 @@ def analyze_catalog_vlm(
         if _is_cancelled():
             was_cancelled = True
         else:
-            repo.update_job(job_id, message="Loading local VLM runtime & model into memory/VRAM...")
+            connect_msg = (
+                "Connecting to external VLM endpoint..."
+                if (endpoint_url or settings.mode == "external")
+                else "Loading local VLM runtime & model into memory/VRAM..."
+            )
+            repo.update_job(job_id, message=connect_msg)
             endpoint, managed_mgr = _resolve_endpoint_for_run(
                 app_paths,
                 settings,
@@ -1429,16 +1454,13 @@ def analyze_catalog_vlm(
                         logger.info("Skipped stale VLM write for %s (frame modified mid-job)", rel_path)
                         continue
                     invalidate_thumbnail(app_paths, fid)
-                    try:
-                        app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
-                        with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:
-                            lf.write(
-                                f"{rel_path} | rot={upd['rotation_deg']} ({upd['rotation_confidence']:.2f}) | "
-                                f"date={upd['date_iso'] or upd['date_raw_text'] or '-'} | notes={upd['vlm_notes'] or '-'}\n"
-                            )
-                    except OSError:
-                        pass
+                    _append_ai_log(
+                        app_paths.logs_dir,
+                        f"{rel_path} | rot={upd['rotation_deg']} ({upd['rotation_confidence']:.2f}) | "
+                        f"date={upd['date_iso'] or upd['date_raw_text'] or '-'} | notes={upd['vlm_notes'] or '-'}\n",
+                    )
                     analyzed += 1
+                    analyzed_frame_ids.append(fid)
                     if used_zoom:
                         zoom_count += 1
                     if upd["rotation_deg"] != 0:
@@ -1457,12 +1479,10 @@ def analyze_catalog_vlm(
                     logger.warning("VLM analysis failed for %s", err_entry)
                     if len(error_samples) < 5:
                         error_samples.append(err_entry)
-                    try:
-                        app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
-                        with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:
-                            lf.write(f"{rel_path} | ERROR: {type(exc).__name__}: {exc}\n")
-                    except OSError:
-                        pass
+                    _append_ai_log(
+                        app_paths.logs_dir,
+                        f"{rel_path} | ERROR: {type(exc).__name__}: {exc}\n",
+                    )
 
                 if _is_cancelled():
                     was_cancelled = True
@@ -1483,6 +1503,21 @@ def analyze_catalog_vlm(
             touched_folders,
             confidence_threshold=eff_threshold,
         )
+        if analyzed_frame_ids:
+            re_dated = 0
+            re_review = 0
+            with repo.connection() as conn:
+                placeholders = ",".join("?" for _ in analyzed_frame_ids)
+                for cnt_row in conn.execute(
+                    f"SELECT date_iso, needs_review FROM frames WHERE id IN ({placeholders})",
+                    analyzed_frame_ids,
+                ).fetchall():
+                    if cnt_row["date_iso"] is not None:
+                        re_dated += 1
+                    if bool(cnt_row["needs_review"]):
+                        re_review += 1
+            dated_frames = re_dated
+            needs_review_frames = re_review
 
         if was_cancelled:
             repo.finish_job(
