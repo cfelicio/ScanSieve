@@ -1828,6 +1828,115 @@ def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
     assert cpu_spec.os_name == "linux"
 
 
+def test_llama_server_manager_races_backend_override_and_log_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-042: Stop interrupts health wait promptly, Popen error closes log, explicit cpu wins, signal-safe."""
+    import signal
+    import subprocess
+    import scansieve.ai.runtime as rt_mod
+
+    paths = get_app_paths(tmp_path / "mgr_races")
+    paths.ensure_dirs()
+
+    # 1. Explicit backend="cpu" overrides installed manifest backend="cuda" (-ngl 0)
+    exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    (paths.runtime_bin_dir / exe_name).write_bytes(b"bin")
+    spec = manifest.get_model_profile("lite")
+    (paths.runtime_models_dir / spec.model_file.filename).write_bytes(b"gguf")
+    (paths.runtime_models_dir / spec.mmproj_file.filename).write_bytes(b"mmproj")
+    (paths.runtime_dir / "installed.json").write_text(
+        json.dumps({"backend": "cuda", "model_profile": "lite", "release_tag": "b12780"}),
+        encoding="utf-8",
+    )
+    mgr_cpu = LlamaServerManager(paths, backend="cpu", model_profile="lite", gpu_layers=99)
+    cmd, _env = mgr_cpu._resolve_command_and_env(18080)
+    assert cmd[cmd.index("-ngl") + 1] == "0"
+
+    # 2. Popen failure closes log handle
+    opened_handles: list[Any] = []
+    orig_open = Path.open
+
+    def _spy_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        fh = orig_open(self, *args, **kwargs)
+        if self == paths.llama_log_path:
+            opened_handles.append(fh)
+        return fh
+
+    def _boom_popen(*_a: Any, **_kw: Any) -> Any:
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(Path, "open", _spy_open)
+    monkeypatch.setattr(subprocess, "Popen", _boom_popen)
+    with pytest.raises(OSError, match="spawn failed"):
+        mgr_cpu.start()
+    assert len(opened_handles) == 1
+    assert opened_handles[0].closed is True
+    assert mgr_cpu._log_fh is None
+    monkeypatch.undo()
+
+    # 3. Calling stop() during _wait_for_health aborts quickly (not 90s timeout)
+    mgr_wait = LlamaServerManager(paths, startup_timeout_s=30.0, idle_timeout_s=10.0)
+    dummy_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    with mgr_wait._lock:
+        mgr_wait._proc = dummy_proc
+        mgr_wait._port = rt_mod.find_free_loopback_port()
+        mgr_wait._stopping = False
+
+    stopper = threading.Timer(0.15, mgr_wait.stop)
+    stopper.start()
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match="stopped"):
+            mgr_wait._wait_for_health(int(mgr_wait._port))  # type: ignore[arg-type]
+    finally:
+        stopper.cancel()
+        mgr_wait.stop()
+    assert (time.monotonic() - t0) < 3.0
+    assert dummy_proc.poll() is not None
+
+    # 4. Signal handler is signal-safe (sets _stopping without invoking stop())
+    mgr_sig = LlamaServerManager(paths, idle_timeout_s=0)
+    stop_called = False
+    orig_stop = mgr_sig.stop
+
+    def _spy_stop() -> None:
+        nonlocal stop_called
+        stop_called = True
+        orig_stop()
+
+    mgr_sig.stop = _spy_stop  # type: ignore[method-assign]
+    orig_int = signal.getsignal(signal.SIGINT)
+    try:
+        mgr_sig._register_lifecycle_hooks()
+        handler = signal.getsignal(signal.SIGINT)
+        assert callable(handler)
+        try:
+            handler(signal.SIGINT, None)
+        except KeyboardInterrupt:
+            pass
+        assert mgr_sig._stopping is True
+        assert stop_called is False
+    finally:
+        orig_stop()
+        signal.signal(signal.SIGINT, orig_int)
+
+    # 5. Restart immediately after stop keeps watchdog alive
+    mgr_restart = LlamaServerManager(paths, idle_timeout_s=1.5, startup_timeout_s=5.0)
+    for _ in range(2):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        with mgr_restart._lock:
+            mgr_restart._proc = p
+            mgr_restart._port = 19998
+            mgr_restart._stopping = False
+            mgr_restart._watchdog_stop.clear()
+            mgr_restart._last_used = time.monotonic()
+        mgr_restart._start_watchdog()
+        assert mgr_restart._watchdog_thread is not None and mgr_restart._watchdog_thread.is_alive()
+        mgr_restart.stop()
+        assert p.poll() is not None
+
+
 
 
 

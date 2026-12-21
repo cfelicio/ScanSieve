@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 import zipfile
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -861,10 +862,12 @@ class LlamaServerManager:
 
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[bytes] | None = None
+        self._terminating_proc: subprocess.Popen[bytes] | None = None
         self._log_fh: Any = None
         self._port: int | None = None
         self._last_used: float = 0.0
         self._in_flight: int = 0
+        self._stopping: bool = False
         self._watchdog_stop = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
         self._atexit_registered = False
@@ -880,7 +883,9 @@ class LlamaServerManager:
     @property
     def is_running(self) -> bool:
         with self._lock:
-            return self._proc is not None and self._proc.poll() is None
+            if self._proc is not None and self._proc.poll() is None:
+                return True
+            return self._terminating_proc is not None and self._terminating_proc.poll() is None
 
     @property
     def base_url(self) -> str:
@@ -931,7 +936,8 @@ class LlamaServerManager:
                 f"VLM model profile '{self.model_profile}' is not downloaded. Run 'scansieve ai download --model {self.model_profile}'."
             )
 
-        resolved_backend = (info.backend or self.backend).lower()
+        explicit_backend = self.backend.strip().lower()
+        resolved_backend = (info.backend or "auto").lower() if explicit_backend == "auto" else explicit_backend
         if resolved_backend == "auto":
             resolved_backend = detect_hardware_capabilities().recommended_backend
         ngl = 0 if resolved_backend == "cpu" else int(self.gpu_layers)
@@ -970,33 +976,56 @@ class LlamaServerManager:
 
     def start(self) -> int:
         """Start llama-server if not already running and wait until /health returns 200."""
+        prev_watchdog: threading.Thread | None = None
         with self._lock:
             if self._proc is not None and self._proc.poll() is None and self._port is not None:
                 self._last_used = time.monotonic()
                 return self._port
+            if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
+                prev_watchdog = self._watchdog_thread
+                self._watchdog_stop.set()
 
+        if prev_watchdog is not None and prev_watchdog is not threading.current_thread():
+            prev_watchdog.join(timeout=2.0)
+
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None and self._port is not None:
+                self._last_used = time.monotonic()
+                return self._port
+            self._stopping = False
+            self._watchdog_stop.clear()
             self.paths.ensure_dirs()
             port = find_free_loopback_port()
             cmd, env = self._resolve_command_and_env(port)
 
             log_path = self.paths.llama_log_path
-            self._log_fh = log_path.open("ab")
-            header = f"\n=== Starting llama-server on 127.0.0.1:{port} ({datetime.now(UTC).isoformat()}) ===\n"
-            self._log_fh.write(header.encode("utf-8"))
-            self._log_fh.flush()
+            log_fh = log_path.open("ab")
+            try:
+                header = f"\n=== Starting llama-server on 127.0.0.1:{port} ({datetime.now(UTC).isoformat()}) ===\n"
+                log_fh.write(header.encode("utf-8"))
+                log_fh.flush()
 
-            popen_kwargs: dict[str, Any] = {
-                "stdin": subprocess.DEVNULL,
-                "stdout": self._log_fh,
-                "stderr": subprocess.STDOUT,
-                "env": env,
-            }
-            if sys.platform == "win32":
-                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-            else:
-                popen_kwargs["start_new_session"] = True
+                popen_kwargs: dict[str, Any] = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": log_fh,
+                    "stderr": subprocess.STDOUT,
+                    "env": env,
+                }
+                if sys.platform == "win32":
+                    popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                else:
+                    popen_kwargs["start_new_session"] = True
 
-            self._proc = subprocess.Popen(cmd, **popen_kwargs)
+                proc = subprocess.Popen(cmd, **popen_kwargs)
+            except Exception:
+                try:
+                    log_fh.close()
+                except OSError:
+                    pass
+                raise
+
+            self._log_fh = log_fh
+            self._proc = proc
             self._port = port
             self._last_used = time.monotonic()
             self._register_lifecycle_hooks()
@@ -1015,8 +1044,11 @@ class LlamaServerManager:
         last_err: str | None = None
         while time.monotonic() < deadline:
             with self._lock:
+                stopping = self._stopping
                 proc = self._proc
-            if proc is not None and proc.poll() is not None:
+            if stopping or proc is None:
+                raise RuntimeError("llama-server startup stopped")
+            if proc.poll() is not None:
                 tail = _tail_log(self.paths.llama_log_path)
                 raise RuntimeError(
                     f"llama-server exited prematurely (code={proc.returncode}). Log tail:\n{tail}"
@@ -1079,45 +1111,90 @@ class LlamaServerManager:
             self._atexit_registered = True
 
         if not self._signals_installed and threading.current_thread() is threading.main_thread():
+            self_ref = weakref.ref(self)
+            prev_sigint = signal.getsignal(signal.SIGINT)
+            prev_sigterm = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+
             def _handle_sig(signum: int, frame: Any) -> None:
-                self.stop()
-                prev = self._prev_sigint if signum == signal.SIGINT else self._prev_sigterm
+                # Signal-safe: never acquire locks or call proc.wait() inside a signal handler.
+                mgr = self_ref()
+                if mgr is not None:
+                    mgr._stopping = True
+                prev = prev_sigint if signum == signal.SIGINT else prev_sigterm
                 if callable(prev):
                     prev(signum, frame)
                 elif prev == signal.SIG_DFL:
                     raise KeyboardInterrupt if signum == signal.SIGINT else SystemExit(128 + signum)
 
-            self._prev_sigint = signal.getsignal(signal.SIGINT)
+            self._prev_sigint = prev_sigint
             signal.signal(signal.SIGINT, _handle_sig)
             if hasattr(signal, "SIGTERM"):
-                self._prev_sigterm = signal.getsignal(signal.SIGTERM)
+                self._prev_sigterm = prev_sigterm
                 signal.signal(signal.SIGTERM, _handle_sig)
             self._signals_installed = True
+
+    @staticmethod
+    def _terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
+        try:
+            if proc.poll() is not None:
+                return
+            if os.name != "nt":
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except (ProcessLookupError, PermissionError, OSError):
+                    proc.terminate()
+            else:
+                proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                if os.name != "nt":
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        proc.kill()
+                else:
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            capture_output=True,
+                            timeout=3.0,
+                            check=False,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        proc.kill()
+                    if proc.poll() is None:
+                        proc.kill()
+                proc.wait(timeout=3.0)
+        except OSError:
+            pass
 
     def stop(self) -> None:
         """Terminate llama-server cleanly and release GPU VRAM."""
         self._watchdog_stop.set()
         with self._lock:
+            self._stopping = True
             proc = self._proc
             self._proc = None
             self._port = None
+            if proc is not None:
+                self._terminating_proc = proc
             log_fh = self._log_fh
             self._log_fh = None
+            watchdog = self._watchdog_thread
+            self._watchdog_thread = None
             if self._atexit_registered:
                 atexit.unregister(self.stop)
                 self._atexit_registered = False
 
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5.0)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=3.0)
-            except OSError:
-                pass
+        try:
+            if proc is not None:
+                self._terminate_process_group(proc)
+        finally:
+            if proc is not None:
+                with self._lock:
+                    if self._terminating_proc is proc:
+                        self._terminating_proc = None
 
         if log_fh is not None:
             try:
@@ -1125,6 +1202,9 @@ class LlamaServerManager:
                 log_fh.close()
             except OSError:
                 pass
+
+        if watchdog is not None and watchdog is not threading.current_thread():
+            watchdog.join(timeout=2.0)
 
         if self._signals_installed and threading.current_thread() is threading.main_thread():
             try:
