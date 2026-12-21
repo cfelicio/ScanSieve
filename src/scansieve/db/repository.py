@@ -137,7 +137,9 @@ class CatalogRepository:
                 (norm,),
             ).fetchone()
 
-    def mark_root_online(self, root_id: int, is_online: bool, scanned: bool = False) -> None:
+    def mark_root_online(
+        self, root_id: int, is_online: bool, scanned: bool = False
+    ) -> None:
         """Update root availability and optionally last_scanned_at."""
         with self.connection() as conn:
             if scanned:
@@ -194,7 +196,9 @@ class CatalogRepository:
                 "preview_rel_paths": preview_rel_paths,
             }
 
-    def get_source_snapshots_for_root(self, root_id: int) -> dict[str, SourceFileSnapshot]:
+    def get_source_snapshots_for_root(
+        self, root_id: int
+    ) -> dict[str, SourceFileSnapshot]:
         """Return existing source files keyed by rel_path for incremental scanning."""
         with self.connection() as conn:
             rows = conn.execute(
@@ -275,7 +279,9 @@ class CatalogRepository:
                     payload.channels,
                     1 if payload.has_ir_channel else 0,
                     payload.icc_name,
-                    sqlite3.Binary(payload.icc_bytes) if payload.icc_bytes is not None else None,
+                    sqlite3.Binary(payload.icc_bytes)
+                    if payload.icc_bytes is not None
+                    else None,
                     payload.scanner_make,
                     payload.scanner_model,
                     payload.scanner_software,
@@ -457,7 +463,9 @@ class CatalogRepository:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row is not None else None
 
-    def list_jobs(self, *, limit: int = 25, status: str | None = None) -> list[dict[str, Any]]:
+    def list_jobs(
+        self, *, limit: int = 25, status: str | None = None
+    ) -> list[dict[str, Any]]:
         """List recent jobs ordered newest first."""
         with self.connection() as conn:
             if status:
@@ -543,7 +551,10 @@ class CatalogRepository:
                 "needs_review": int(frames_row["needs_review"] or 0),
             },
             "errors": [
-                {"path": str(r["abs_path_norm"]), "error": str(r["error_message"] or "")}
+                {
+                    "path": str(r["abs_path_norm"]),
+                    "error": str(r["error_message"] or ""),
+                }
                 for r in error_rows
             ],
         }
@@ -576,7 +587,9 @@ class CatalogRepository:
         except (TypeError, json.JSONDecodeError):
             return default
 
-    def list_sources_for_geometry(self, *, recompute: bool = False) -> list[sqlite3.Row]:
+    def list_sources_for_geometry(
+        self, *, recompute: bool = False
+    ) -> list[sqlite3.Row]:
         """Return active source files needing geometry/state analysis."""
         with self.connection() as conn:
             if recompute:
@@ -616,7 +629,9 @@ class CatalogRepository:
                 ids,
             ).fetchall()
         for r in rows:
-            result.setdefault(int(r["source_file_id"]), {})[int(r["id"])] = int(r["revision"])
+            result.setdefault(int(r["source_file_id"]), {})[int(r["id"])] = int(
+                r["revision"]
+            )
         return result
 
     def apply_geometry_analysis(
@@ -642,7 +657,10 @@ class CatalogRepository:
                 if sf_row is None or str(sf_row["status"]) != "active":
                     conn.rollback()
                     return False
-                if not allow_overwrite_analyzed and sf_row["geometry_analyzed_at"] is not None:
+                if (
+                    not allow_overwrite_analyzed
+                    and sf_row["geometry_analyzed_at"] is not None
+                ):
                     conn.rollback()
                     return False
                 if expected_frame_revisions is not None:
@@ -764,7 +782,9 @@ class CatalogRepository:
             "folder": folder,
             "filename": rel_path.rsplit("/", 1)[-1],
             "frame_index": int(row["frame_index"]),
-            "frame_count": int(row["frame_count"]) if "frame_count" in row.keys() else 1,
+            "frame_count": int(row["frame_count"])
+            if "frame_count" in row.keys()
+            else 1,
             "is_multiframe": bool(row["is_multiframe"]),
             "crop_x": float(row["crop_x"]),
             "crop_y": float(row["crop_y"]),
@@ -795,7 +815,9 @@ class CatalogRepository:
     def get_root(self, root_id: int) -> dict[str, Any] | None:
         """Fetch a single root record as a dictionary."""
         with self.connection() as conn:
-            row = conn.execute("SELECT * FROM roots WHERE id = ?", (root_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM roots WHERE id = ?", (root_id,)
+            ).fetchone()
         if row is None:
             return None
         return {
@@ -896,7 +918,9 @@ class CatalogRepository:
             else:
                 esc = self._escape_like(clean_folder)
                 if exact_folder:
-                    clauses.append("(sf.rel_path LIKE ? ESCAPE '\\' AND sf.rel_path NOT LIKE ? ESCAPE '\\')")
+                    clauses.append(
+                        "(sf.rel_path LIKE ? ESCAPE '\\' AND sf.rel_path NOT LIKE ? ESCAPE '\\')"
+                    )
                     params.extend([f"{esc}/%", f"{esc}/%/%"])
                 else:
                     clauses.append("sf.rel_path LIKE ? ESCAPE '\\'")
@@ -1121,7 +1145,9 @@ class CatalogRepository:
                 (source_file_id,),
             ).fetchone()
 
-    def update_frame(self, frame_id: int, updates: dict[str, Any]) -> dict[str, Any] | None:
+    def update_frame(
+        self, frame_id: int, updates: dict[str, Any]
+    ) -> dict[str, Any] | None:
         """Apply validated partial updates to a frame and return the updated detail."""
         if not updates:
             return self.get_frame_detail(frame_id)
@@ -1293,7 +1319,9 @@ class CatalogRepository:
         """Append a new virtual frame box onto an existing source file."""
         from scansieve.imaging.pipeline import FrameRecipe
 
-        effective_recipe = recipe_json if recipe_json is not None else FrameRecipe().model_dump_json()
+        effective_recipe = (
+            recipe_json if recipe_json is not None else FrameRecipe().model_dump_json()
+        )
         now = utc_now_iso()
         with self.connection() as conn:
             conn.execute(
@@ -1366,7 +1394,9 @@ class CatalogRepository:
                 (source_file_id,),
             ).fetchall()
             if len(siblings) <= 1:
-                raise ValueError("Cannot delete the sole remaining frame of a source scan")
+                raise ValueError(
+                    "Cannot delete the sole remaining frame of a source scan"
+                )
 
             conn.execute("DELETE FROM frames WHERE id = ?", (frame_id,))
             remaining = conn.execute(
@@ -1377,7 +1407,10 @@ class CatalogRepository:
             # Renumber sequentially without colliding with UNIQUE(source_file_id, frame_index)
             now = utc_now_iso()
             for tmp_idx, r in enumerate(remaining, start=10000):
-                conn.execute("UPDATE frames SET frame_index = ? WHERE id = ?", (tmp_idx, int(r["id"])))
+                conn.execute(
+                    "UPDATE frames SET frame_index = ? WHERE id = ?",
+                    (tmp_idx, int(r["id"])),
+                )
             for new_idx, r in enumerate(remaining):
                 conn.execute(
                     "UPDATE frames SET frame_index = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
@@ -1457,7 +1490,9 @@ class CatalogRepository:
                 root_ids,
             ).fetchall()
         return [
-            r for r in rows if (int(r["root_id"]), self._folder_of(str(r["rel_path"]))) in folder_keys
+            r
+            for r in rows
+            if (int(r["root_id"]), self._folder_of(str(r["rel_path"]))) in folder_keys
         ]
 
     def apply_vlm_frame_result(
@@ -1744,7 +1779,10 @@ class CatalogRepository:
                     status, error_message, retry_count, updated_at
                 ) VALUES (?, ?, ?, ?, 'queued', NULL, 0, ?)
                 """,
-                [(run_id, fid, m_path, v_path, now) for (fid, m_path, v_path) in planned_items],
+                [
+                    (run_id, fid, m_path, v_path, now)
+                    for (fid, m_path, v_path) in planned_items
+                ],
             )
         return run_id
 
@@ -1814,7 +1852,9 @@ class CatalogRepository:
         """Re-queue failed items in an export run, incrementing their retry_count."""
         now = utc_now_iso()
         with self.connection() as conn:
-            run_row = conn.execute("SELECT id FROM export_runs WHERE id = ?", (run_id,)).fetchone()
+            run_row = conn.execute(
+                "SELECT id FROM export_runs WHERE id = ?", (run_id,)
+            ).fetchone()
             if run_row is None:
                 raise LookupError(f"Export run {run_id} not found")
             conn.execute(
@@ -1876,7 +1916,9 @@ class CatalogRepository:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def sync_export_run_counts(self, run_id: int, *, finish: bool = False) -> tuple[int, int, int, str]:
+    def sync_export_run_counts(
+        self, run_id: int, *, finish: bool = False
+    ) -> tuple[int, int, int, str]:
         """Recompute completed/failed counts from export_items and persist onto export_runs."""
         with self.connection() as conn:
             row = conn.execute(
@@ -1930,7 +1972,9 @@ class CatalogRepository:
     ) -> dict[str, Any] | None:
         """Fetch an export_runs row, optionally with its export_items."""
         with self.connection() as conn:
-            row = conn.execute("SELECT * FROM export_runs WHERE id = ?", (run_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM export_runs WHERE id = ?", (run_id,)
+            ).fetchone()
             if row is None:
                 return None
             result = dict(row)

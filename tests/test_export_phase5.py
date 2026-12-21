@@ -46,7 +46,9 @@ def _make_bordered_u16(w: int = 360, h: int = 240, *, seed: int = 11) -> np.ndar
     return np.clip(np.round(canvas * 65535.0), 0, 65535).astype(np.uint16)
 
 
-def test_export_16bit_zstd_icc_and_viewing_exif(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_export_16bit_zstd_icc_and_viewing_exif(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("SCANSIEVE_EXPORT_INPROCESS", "1")
     src_root = tmp_path / "scans"
     (src_root / "Roll01").mkdir(parents=True)
@@ -69,7 +71,9 @@ def test_export_16bit_zstd_icc_and_viewing_exif(tmp_path: Path, monkeypatch: pyt
     frame_id = int(frames[0]["id"])
 
     # Use identity-like recipe on geometry_only_master to verify exact pixel identity under ZSTD
-    recipe = FrameRecipe(auto_levels=False, exposure_ev=0.0, contrast=0.0, saturation=0.0)
+    recipe = FrameRecipe(
+        auto_levels=False, exposure_ev=0.0, contrast=0.0, saturation=0.0
+    )
     repo.update_frame(
         frame_id,
         {
@@ -109,7 +113,9 @@ def test_export_16bit_zstd_icc_and_viewing_exif(tmp_path: Path, monkeypatch: pyt
         assert page.tags["InterColorProfile"].value == icc_bytes
         assert page.tags["Make"].value == "Nikon"
         assert page.tags["Model"].value == "Nikon SUPER COOLSCAN 5000 ED"
-        assert page.tags["Software"].value == build_software_string("Nikon Scan 4.0.3 W")
+        assert page.tags["Software"].value == build_software_string(
+            "Nikon Scan 4.0.3 W"
+        )
         assert page.tags["XResolution"].value == (4000, 1)
         exif_ifd = page.tags["ExifTag"].value
         assert exif_ifd["DateTimeOriginal"] == "1998:07:14 12:00:00"
@@ -139,7 +145,9 @@ def test_export_16bit_zstd_icc_and_viewing_exif(tmp_path: Path, monkeypatch: pyt
         assert im.size == (decoded_master.shape[1], decoded_master.shape[0])
         view_icc = im.info.get("icc_profile")
         assert view_icc is not None
-        desc = ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(view_icc)))
+        desc = ImageCms.getProfileDescription(
+            ImageCms.ImageCmsProfile(io.BytesIO(view_icc))
+        )
         assert "srgb" in desc.lower()
         exif = im.getexif()
         assert exif[271] == "Nikon"
@@ -163,9 +171,15 @@ def test_folder_routing_multiframe_undated_and_collisions(
     out_dir = tmp_path / "exports"
 
     img_u16 = _make_bordered_u16(240, 180, seed=7)
-    tifffile.imwrite(src_root / "RollA" / "frame.tif", img_u16, photometric="rgb", metadata=None)
-    tifffile.imwrite(src_root / "RollB" / "frame.tif", img_u16, photometric="rgb", metadata=None)
-    tifffile.imwrite(src_root / "RollB" / "undated.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        src_root / "RollA" / "frame.tif", img_u16, photometric="rgb", metadata=None
+    )
+    tifffile.imwrite(
+        src_root / "RollB" / "frame.tif", img_u16, photometric="rgb", metadata=None
+    )
+    tifffile.imwrite(
+        src_root / "RollB" / "undated.tif", img_u16, photometric="rgb", metadata=None
+    )
 
     paths = get_app_paths(data_dir)
     scan_root(src_root, paths=paths, workers=1)
@@ -176,8 +190,14 @@ def test_folder_routing_multiframe_undated_and_collisions(
     by_rel = {f["rel_path"]: f for f in frames}
     undated_id = int(by_rel["RollB/undated.tif"]["id"])
     # Make RollA/frame.tif and RollB/frame.tif both dated 2001-05-06 -> collision test!
-    repo.update_frame(int(by_rel["RollA/frame.tif"]["id"]), {"status": "approved", "date_iso": "2001-05-06"})
-    repo.update_frame(int(by_rel["RollB/frame.tif"]["id"]), {"status": "approved", "date_iso": "2001-05-06"})
+    repo.update_frame(
+        int(by_rel["RollA/frame.tif"]["id"]),
+        {"status": "approved", "date_iso": "2001-05-06"},
+    )
+    repo.update_frame(
+        int(by_rel["RollB/frame.tif"]["id"]),
+        {"status": "approved", "date_iso": "2001-05-06"},
+    )
     # Make RollB/undated.tif stay undated and single-frame
     repo.update_frame(undated_id, {"status": "approved"})
 
@@ -187,7 +207,9 @@ def test_folder_routing_multiframe_undated_and_collisions(
     scan_root(src_root, paths=paths, workers=1)
     frames2, _ = repo.list_frames()
     strip_frame = next(f for f in frames2 if f["rel_path"] == "RollA/strip.tif")
-    repo.update_frame(int(strip_frame["id"]), {"status": "approved", "date_iso": "2001-05-06"})
+    repo.update_frame(
+        int(strip_frame["id"]), {"status": "approved", "date_iso": "2001-05-06"}
+    )
     f2_detail = repo.add_virtual_frame(
         int(strip_frame["source_file_id"]),
         crop_x=0.5,
@@ -195,7 +217,9 @@ def test_folder_routing_multiframe_undated_and_collisions(
         crop_w=0.5,
         crop_h=1.0,
     )
-    repo.update_frame(int(f2_detail["id"]), {"status": "approved", "date_iso": "2001-05-06"})
+    repo.update_frame(
+        int(f2_detail["id"]), {"status": "approved", "date_iso": "2001-05-06"}
+    )
 
     profile = ExportProfile(
         scope="approved",
@@ -249,14 +273,18 @@ def test_resumable_export_retry_without_reexporting_done_items(
     repo = CatalogRepository(paths.db_path)
     frames, _ = repo.list_frames()
     for fr in frames:
-        repo.update_frame(int(fr["id"]), {"status": "approved", "date_iso": "1999-12-31"})
+        repo.update_frame(
+            int(fr["id"]), {"status": "approved", "date_iso": "1999-12-31"}
+        )
 
     # Simulate f2 temporarily missing/unmounted during export
     hidden_f2 = tmp_path / "hidden_flaky_02.tif"
     f2.replace(hidden_f2)
 
     profile = ExportProfile(scope="approved", export_masters=True, export_viewing=True)
-    partial_summary = run_export(out_dir, profile, paths=paths, workers=1, use_exiftool=False)
+    partial_summary = run_export(
+        out_dir, profile, paths=paths, workers=1, use_exiftool=False
+    )
     assert partial_summary.status == "partial"
     assert partial_summary.completed_items == 1
     assert partial_summary.failed_items == 1
@@ -303,13 +331,17 @@ def test_cli_export_and_web_api_export_flow(
     web_out = tmp_path / "web_out"
 
     img_u16 = _make_bordered_u16(200, 150, seed=9)
-    tifffile.imwrite(src_root / "roll_01.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        src_root / "roll_01.tif", img_u16, photometric="rgb", metadata=None
+    )
 
     paths = get_app_paths(data_dir)
     scan_root(src_root, paths=paths, workers=1)
     repo = CatalogRepository(paths.db_path)
     frames, _ = repo.list_frames()
-    repo.update_frame(int(frames[0]["id"]), {"status": "approved", "date_iso": "2004-08-09"})
+    repo.update_frame(
+        int(frames[0]["id"]), {"status": "approved", "date_iso": "2004-08-09"}
+    )
 
     runner = CliRunner()
     res = runner.invoke(
@@ -345,7 +377,11 @@ def test_cli_export_and_web_api_export_flow(
             "/api/export/preview",
             body={
                 "destination_path": str(web_out),
-                "profile": {"scope": "approved", "export_masters": True, "export_viewing": True},
+                "profile": {
+                    "scope": "approved",
+                    "export_masters": True,
+                    "export_viewing": True,
+                },
             },
         )
         assert st == 200
@@ -358,7 +394,11 @@ def test_cli_export_and_web_api_export_flow(
             "/api/exports",
             body={
                 "destination_path": str(web_out),
-                "profile": {"scope": "approved", "export_masters": True, "export_viewing": True},
+                "profile": {
+                    "scope": "approved",
+                    "export_masters": True,
+                    "export_viewing": True,
+                },
                 "workers": 1,
             },
         )
@@ -378,7 +418,9 @@ def test_metadata_helpers_and_exiftool_invocation(tmp_path: Path) -> None:
     assert format_exif_datetime("1998-07-14") == "1998:07:14 12:00:00"
     assert format_exif_datetime("2015-08-05T19:40:44") == "2015:08:05 19:40:44"
     assert format_exif_datetime("1998-07") is None
-    assert "Nikon Scan 4.0.3 W; ScanSieve" in build_software_string("Nikon Scan 4.0.3 W")
+    assert "Nikon Scan 4.0.3 W; ScanSieve" in build_software_string(
+        "Nikon Scan 4.0.3 W"
+    )
 
     target = tmp_path / "sample.jpg"
     target.write_bytes(b"fake")
@@ -415,9 +457,20 @@ def test_metadata_helpers_and_exiftool_invocation(tmp_path: Path) -> None:
         assert "-EXIF:CreateDate=2015:08:05 19:40:44" in captured_lines
         assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in captured_lines
         assert not any(a.startswith("-XMP:DateCreated=") for a in captured_lines)
-        assert not any(a == "-XMP-photoshop:DateCreated=2015-08-05T19:40:44" for a in captured_lines)
-        assert any(a.startswith("-Software=Nikon Scan 4.0.3 W; ScanSieve") for a in captured_lines)
-        assert any(a.startswith("-EXIF:UserComment=ScanSieve source=Roll01/scan_01.nef#frame=1") for a in captured_lines)
+        assert not any(
+            a == "-XMP-photoshop:DateCreated=2015-08-05T19:40:44"
+            for a in captured_lines
+        )
+        assert any(
+            a.startswith("-Software=Nikon Scan 4.0.3 W; ScanSieve")
+            for a in captured_lines
+        )
+        assert any(
+            a.startswith(
+                "-EXIF:UserComment=ScanSieve source=Roll01/scan_01.nef#frame=1"
+            )
+            for a in captured_lines
+        )
         assert captured_lines[-2:] == ["--", str(target)]
         assert not captured_argfile[0].exists()
 
@@ -446,13 +499,24 @@ def test_partial_photo_date_and_scan_datetime_no_tag_collision(tmp_path: Path) -
         captured_lines.extend(Path(cmd[2]).read_text(encoding="utf-8").splitlines())
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
-    with patch("scansieve.export.metadata.subprocess.run", side_effect=_capture_partial):
+    with patch(
+        "scansieve.export.metadata.subprocess.run", side_effect=_capture_partial
+    ):
         apply_exiftool_metadata(target, meta_partial, "exiftool")
         assert "-EXIF:DateTimeOriginal=1998:07" in captured_lines
         assert "-XMP-photoshop:DateCreated=1998-07" in captured_lines
         assert "-EXIF:CreateDate=2015:08:05 19:40:44" in captured_lines
         assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in captured_lines
-        assert len([a for a in captured_lines if a.startswith("-XMP-photoshop:DateCreated=")]) == 1
+        assert (
+            len(
+                [
+                    a
+                    for a in captured_lines
+                    if a.startswith("-XMP-photoshop:DateCreated=")
+                ]
+            )
+            == 1
+        )
         assert not any("DateCreated=2015-08-05" in a for a in captured_lines)
 
     # Undated photo (date_iso=None) with scan_datetime must NOT populate photoshop:DateCreated or DateTimeOriginal
@@ -470,7 +534,9 @@ def test_partial_photo_date_and_scan_datetime_no_tag_collision(tmp_path: Path) -
         undated_lines.extend(Path(cmd[2]).read_text(encoding="utf-8").splitlines())
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
-    with patch("scansieve.export.metadata.subprocess.run", side_effect=_capture_undated):
+    with patch(
+        "scansieve.export.metadata.subprocess.run", side_effect=_capture_undated
+    ):
         apply_exiftool_metadata(target, meta_undated, "exiftool")
         assert "-EXIF:CreateDate=2015:08:05 19:40:44" in undated_lines
         assert "-XMP-xmp:CreateDate=2015-08-05T19:40:44" in undated_lines
@@ -487,14 +553,18 @@ def test_parallel_process_pool_export_and_avif(tmp_path: Path) -> None:
 
     for i in range(2):
         img_u16 = _make_bordered_u16(180, 140, seed=20 + i)
-        tifffile.imwrite(src_root / f"shot_{i + 1}.tif", img_u16, photometric="rgb", metadata=None)
+        tifffile.imwrite(
+            src_root / f"shot_{i + 1}.tif", img_u16, photometric="rgb", metadata=None
+        )
 
     paths = get_app_paths(data_dir)
     scan_root(src_root, paths=paths, workers=1)
     repo = CatalogRepository(paths.db_path)
     frames, _ = repo.list_frames()
     for fr in frames:
-        repo.update_frame(int(fr["id"]), {"status": "approved", "date_iso": "2006-03-15"})
+        repo.update_frame(
+            int(fr["id"]), {"status": "approved", "date_iso": "2006-03-15"}
+        )
 
     profile = ExportProfile(
         scope="approved",
@@ -520,22 +590,47 @@ def test_preserve_folder_structure_and_date_subfolders_inside_folders(
     data_dir = tmp_path / "data"
 
     img_u16 = _make_bordered_u16(180, 140, seed=31)
-    tifffile.imwrite(src_root / "1998_Japan" / "Roll_01" / "scan_01.tif", img_u16, photometric="rgb", metadata=None)
-    tifffile.imwrite(src_root / "1998_Japan" / "Roll_02" / "scan_02.tif", img_u16, photometric="rgb", metadata=None)
-    tifffile.imwrite(src_root / "1998_Japan" / "Roll_02" / "undated.tif", img_u16, photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        src_root / "1998_Japan" / "Roll_01" / "scan_01.tif",
+        img_u16,
+        photometric="rgb",
+        metadata=None,
+    )
+    tifffile.imwrite(
+        src_root / "1998_Japan" / "Roll_02" / "scan_02.tif",
+        img_u16,
+        photometric="rgb",
+        metadata=None,
+    )
+    tifffile.imwrite(
+        src_root / "1998_Japan" / "Roll_02" / "undated.tif",
+        img_u16,
+        photometric="rgb",
+        metadata=None,
+    )
 
     paths = get_app_paths(data_dir)
     scan_root(src_root, paths=paths, workers=1)
     repo = CatalogRepository(paths.db_path)
     frames, _ = repo.list_frames()
     by_rel = {f["rel_path"]: f for f in frames}
-    repo.update_frame(int(by_rel["1998_Japan/Roll_01/scan_01.tif"]["id"]), {"status": "approved", "date_iso": "1998-07-12"})
-    repo.update_frame(int(by_rel["1998_Japan/Roll_02/scan_02.tif"]["id"]), {"status": "approved", "date_iso": "1998-08-03"})
-    repo.update_frame(int(by_rel["1998_Japan/Roll_02/undated.tif"]["id"]), {"status": "approved"})
+    repo.update_frame(
+        int(by_rel["1998_Japan/Roll_01/scan_01.tif"]["id"]),
+        {"status": "approved", "date_iso": "1998-07-12"},
+    )
+    repo.update_frame(
+        int(by_rel["1998_Japan/Roll_02/scan_02.tif"]["id"]),
+        {"status": "approved", "date_iso": "1998-08-03"},
+    )
+    repo.update_frame(
+        int(by_rel["1998_Japan/Roll_02/undated.tif"]["id"]), {"status": "approved"}
+    )
 
     # 1. Default mode: "preserve" mirrors nested folders cleanly
     out_preserve = tmp_path / "out_preserve"
-    summary1 = run_export(out_preserve, ExportProfile(), paths=paths, workers=1, use_exiftool=False)
+    summary1 = run_export(
+        out_preserve, ExportProfile(), paths=paths, workers=1, use_exiftool=False
+    )
     assert summary1.status == "completed"
     assert (out_preserve / "1998_Japan" / "Roll_01" / "scan_01.tif").is_file()
     assert (out_preserve / "1998_Japan" / "Roll_01" / "scan_01.jpg").is_file()
@@ -552,9 +647,15 @@ def test_preserve_folder_structure_and_date_subfolders_inside_folders(
         use_exiftool=False,
     )
     assert summary2.status == "completed"
-    assert (out_nested_date / "1998_Japan" / "Roll_01" / "1998" / "1998-07" / "scan_01.tif").is_file()
-    assert (out_nested_date / "1998_Japan" / "Roll_02" / "1998" / "1998-08" / "scan_02.jpg").is_file()
-    assert (out_nested_date / "1998_Japan" / "Roll_02" / "Undated" / "undated.tif").is_file()
+    assert (
+        out_nested_date / "1998_Japan" / "Roll_01" / "1998" / "1998-07" / "scan_01.tif"
+    ).is_file()
+    assert (
+        out_nested_date / "1998_Japan" / "Roll_02" / "1998" / "1998-08" / "scan_02.jpg"
+    ).is_file()
+    assert (
+        out_nested_date / "1998_Japan" / "Roll_02" / "Undated" / "undated.tif"
+    ).is_file()
 
 
 def test_selection_scope_exports_both_master_and_viewing_and_never_persists_selection(
@@ -659,7 +760,9 @@ def test_paired_export_rolls_back_master_when_second_replace_fails(
     src_root = tmp_path / "scans"
     src_root.mkdir()
     src_path = src_root / "only.tif"
-    tifffile.imwrite(src_path, _make_bordered_u16(120, 96, seed=21), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        src_path, _make_bordered_u16(120, 96, seed=21), photometric="rgb", metadata=None
+    )
 
     # Case 1: overwrite=False with second replace raising -> zero orphans or placeholders
     out_new = tmp_path / "out_new"
@@ -679,7 +782,9 @@ def test_paired_export_rolls_back_master_when_second_replace_fails(
             frame_geom=FrameGeometry(),
             recipe=FrameRecipe(),
             is_bw=False,
-            profile=ExportProfile(export_masters=True, export_viewing=True, overwrite=False),
+            profile=ExportProfile(
+                export_masters=True, export_viewing=True, overwrite=False
+            ),
             meta=FrameExportMetadata(),
             master_dest=master_new,
             viewing_dest=viewing_new,
@@ -703,7 +808,9 @@ def test_paired_export_rolls_back_master_when_second_replace_fails(
             frame_geom=FrameGeometry(),
             recipe=FrameRecipe(),
             is_bw=False,
-            profile=ExportProfile(export_masters=True, export_viewing=True, overwrite=True),
+            profile=ExportProfile(
+                export_masters=True, export_viewing=True, overwrite=True
+            ),
             meta=FrameExportMetadata(),
             master_dest=master_ov,
             viewing_dest=viewing_ov,
@@ -713,7 +820,9 @@ def test_paired_export_rolls_back_master_when_second_replace_fails(
     assert not list(out_ov.glob("*.tmp*"))
 
 
-def test_overwrite_false_concurrent_exports_produce_distinct_paths(tmp_path: Path) -> None:
+def test_overwrite_false_concurrent_exports_produce_distinct_paths(
+    tmp_path: Path,
+) -> None:
     """AUD-026: Concurrent overwrite=False writers must not clobber each other."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -723,7 +832,9 @@ def test_overwrite_false_concurrent_exports_produce_distinct_paths(tmp_path: Pat
     from scansieve.imaging.pipeline import FrameRecipe
 
     src_path = tmp_path / "only.tif"
-    tifffile.imwrite(src_path, _make_bordered_u16(96, 80, seed=22), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        src_path, _make_bordered_u16(96, 80, seed=22), photometric="rgb", metadata=None
+    )
     out_dir = tmp_path / "concurrent_out"
 
     def _run(_idx: int):
@@ -732,7 +843,9 @@ def test_overwrite_false_concurrent_exports_produce_distinct_paths(tmp_path: Pat
             frame_geom=FrameGeometry(),
             recipe=FrameRecipe(),
             is_bw=False,
-            profile=ExportProfile(export_masters=True, export_viewing=True, overwrite=False),
+            profile=ExportProfile(
+                export_masters=True, export_viewing=True, overwrite=False
+            ),
             meta=FrameExportMetadata(),
             master_dest=out_dir / "only.tif",
             viewing_dest=out_dir / "only.jpg",
@@ -794,8 +907,9 @@ def test_exiftool_argfile_blocks_newline_injection_and_xmp_strips_controls(
 
     # Target filename with embedded newline must be rejected outright
     with pytest.raises(ValueError, match="Unsafe control"):
-        apply_exiftool_metadata(tmp_path / "bad\nname.tif", FrameExportMetadata(), "exiftool")
-
+        apply_exiftool_metadata(
+            tmp_path / "bad\nname.tif", FrameExportMetadata(), "exiftool"
+        )
 
 
 def test_exiftool_unicode_path_argfile_and_cleanup(tmp_path: Path) -> None:
@@ -834,9 +948,24 @@ def test_offline_roots_excluded_and_root_folder_filter_matches(tmp_path: Path) -
     (online_root / "sub").mkdir(parents=True)
     offline_root.mkdir(parents=True)
 
-    tifffile.imwrite(online_root / "root_level.tif", _make_bordered_u16(120, 120, seed=1), photometric="rgb", metadata=None)
-    tifffile.imwrite(online_root / "sub" / "nested.tif", _make_bordered_u16(120, 120, seed=2), photometric="rgb", metadata=None)
-    tifffile.imwrite(offline_root / "off_frame.tif", _make_bordered_u16(120, 120, seed=3), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        online_root / "root_level.tif",
+        _make_bordered_u16(120, 120, seed=1),
+        photometric="rgb",
+        metadata=None,
+    )
+    tifffile.imwrite(
+        online_root / "sub" / "nested.tif",
+        _make_bordered_u16(120, 120, seed=2),
+        photometric="rgb",
+        metadata=None,
+    )
+    tifffile.imwrite(
+        offline_root / "off_frame.tif",
+        _make_bordered_u16(120, 120, seed=3),
+        photometric="rgb",
+        metadata=None,
+    )
 
     paths = get_app_paths(tmp_path / "data")
     s_on = scan_root(online_root, paths=paths, workers=1)
@@ -848,8 +977,12 @@ def test_offline_roots_excluded_and_root_folder_filter_matches(tmp_path: Path) -
         repo.update_frame(fr["id"], {"status": "approved"})
 
     # Root-level folder filter "" / "." matches only root_level.tif (not sub/nested.tif)
-    root_only_dot = repo.list_frames_for_export(scope="approved", root_id=s_on.root_id, folder=".")
-    root_only_empty = repo.list_frames_for_export(scope="approved", root_id=s_on.root_id, folder="")
+    root_only_dot = repo.list_frames_for_export(
+        scope="approved", root_id=s_on.root_id, folder="."
+    )
+    root_only_empty = repo.list_frames_for_export(
+        scope="approved", root_id=s_on.root_id, folder=""
+    )
     assert [r["rel_path"] for r in root_only_dot] == ["root_level.tif"]
     assert [r["rel_path"] for r in root_only_empty] == ["root_level.tif"]
 
@@ -880,11 +1013,21 @@ def test_offline_roots_excluded_and_root_folder_filter_matches(tmp_path: Path) -
     assert summary.warning_message is not None
 
 
-def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_false(tmp_path: Path) -> None:
+def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_false(
+    tmp_path: Path,
+) -> None:
     """AUD-019: Sanitize CON/AUX/LPT1, catch {stem.foo} AttributeError, avoid overwrite=False collisions."""
-    from scansieve.export.profile import _sanitize_rel_segments, render_frame_stem_relpath
+    from scansieve.export.profile import (
+        _sanitize_rel_segments,
+        render_frame_stem_relpath,
+    )
 
-    assert _sanitize_rel_segments("CON/aux.tif/LPT1/ok") == ["_CON", "_aux.tif", "_LPT1", "ok"]
+    assert _sanitize_rel_segments("CON/aux.tif/LPT1/ok") == [
+        "_CON",
+        "_aux.tif",
+        "_LPT1",
+        "ok",
+    ]
 
     with pytest.raises(ValueError, match="Invalid export folder template"):
         render_frame_stem_relpath(
@@ -893,13 +1036,20 @@ def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_fal
             frame_count=1,
             is_multiframe=False,
             date_iso="1998-07-14",
-            profile=ExportProfile(folder_organization="custom", dated_template="{stem.foo}"),
+            profile=ExportProfile(
+                folder_organization="custom", dated_template="{stem.foo}"
+            ),
         )
 
     # Two back-to-back queued exports with overwrite=False targeting same output folder
     src_root = tmp_path / "scans"
     src_root.mkdir()
-    tifffile.imwrite(src_root / "dup.tif", _make_bordered_u16(120, 120, seed=7), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        src_root / "dup.tif",
+        _make_bordered_u16(120, 120, seed=7),
+        photometric="rgb",
+        metadata=None,
+    )
     paths = get_app_paths(tmp_path / "data")
     scan_root(src_root, paths=paths, workers=1)
     repo = CatalogRepository(paths.db_path)
@@ -908,12 +1058,18 @@ def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_fal
     repo.update_frame(fid, {"status": "approved"})
 
     out_dir = tmp_path / "out_no_overwrite"
-    prof = ExportProfile(scope="approved", export_masters=True, export_viewing=True, overwrite=False)
+    prof = ExportProfile(
+        scope="approved", export_masters=True, export_viewing=True, overwrite=False
+    )
     from scansieve.export.runner import create_export_run_with_stats, execute_export_run
 
     # Plan BOTH runs before executing either (simulates queued web exports)
-    run1, _ = create_export_run_with_stats(repo=repo, destination_dir=out_dir, profile=prof)
-    run2, _ = create_export_run_with_stats(repo=repo, destination_dir=out_dir, profile=prof)
+    run1, _ = create_export_run_with_stats(
+        repo=repo, destination_dir=out_dir, profile=prof
+    )
+    run2, _ = create_export_run_with_stats(
+        repo=repo, destination_dir=out_dir, profile=prof
+    )
     s1 = execute_export_run(run1, paths=paths, workers=1, use_exiftool=False)
     s2 = execute_export_run(run2, paths=paths, workers=1, use_exiftool=False)
     assert s1.completed_items == 1 and s2.completed_items == 1
@@ -923,14 +1079,21 @@ def test_export_sanitizes_windows_reserved_names_template_attr_and_overwrite_fal
     assert (out_dir / "dup_2.jpg").is_file()
 
 
-def test_export_retry_exception_marks_both_job_and_run_failed(tmp_path: Path, monkeypatch) -> None:
+def test_export_retry_exception_marks_both_job_and_run_failed(
+    tmp_path: Path, monkeypatch
+) -> None:
     """AUD-011: Failing submit_export_retry must mark both jobs and export_runs as failed."""
     from scansieve.export.runner import create_export_run_with_stats
     from scansieve.web.jobs import BackgroundJobRunner
 
     src_root = tmp_path / "scans"
     src_root.mkdir()
-    tifffile.imwrite(src_root / "r.tif", _make_bordered_u16(120, 120, seed=9), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        src_root / "r.tif",
+        _make_bordered_u16(120, 120, seed=9),
+        photometric="rgb",
+        metadata=None,
+    )
     paths = get_app_paths(tmp_path / "data")
     scan_root(src_root, paths=paths, workers=1)
     repo = CatalogRepository(paths.db_path)
@@ -941,7 +1104,9 @@ def test_export_retry_exception_marks_both_job_and_run_failed(tmp_path: Path, mo
     run_id, _ = create_export_run_with_stats(
         repo=repo,
         destination_dir=tmp_path / "out_retry",
-        profile=ExportProfile(scope="approved", export_masters=False, export_viewing=True),
+        profile=ExportProfile(
+            scope="approved", export_masters=False, export_viewing=True
+        ),
     )
 
     monkeypatch.setattr(
@@ -958,7 +1123,9 @@ def test_export_retry_exception_marks_both_job_and_run_failed(tmp_path: Path, mo
     assert run is not None and run["status"] == "failed"
 
 
-def test_export_reserved_spaces_casefold_templates_and_metadata_parity(tmp_path: Path) -> None:
+def test_export_reserved_spaces_casefold_templates_and_metadata_parity(
+    tmp_path: Path,
+) -> None:
     """AUD-043: CON .txt/nul .tif reserved-name check, case-fold collisions, template guard, partial-date/Unicode EXIF."""
     import tifffile
     from PIL import Image
@@ -1011,7 +1178,9 @@ def test_export_reserved_spaces_casefold_templates_and_metadata_parity(tmp_path:
     assert "café" in uc[8:].decode("utf-16-be")
 
     tif_path = tmp_path / "partial_unicode.tif"
-    tifffile.imwrite(tif_path, _make_bordered_u16(32, 32, seed=4), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        tif_path, _make_bordered_u16(32, 32, seed=4), photometric="rgb", metadata=None
+    )
     meta_ym = FrameExportMetadata(
         date_iso="1998-07",
         source_rel_path="café/scan_02.tif",
@@ -1029,5 +1198,3 @@ def test_export_reserved_spaces_casefold_templates_and_metadata_parity(tmp_path:
             else str(raw_uc)
         )
         assert "café" in decoded_uc
-
-

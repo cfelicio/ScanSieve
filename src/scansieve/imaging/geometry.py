@@ -53,13 +53,15 @@ def _to_float32_rgb(img: np.ndarray) -> np.ndarray:
         raise ValueError(f"Unsupported image shape for geometry analysis: {img.shape}")
 
     if rgb.dtype == np.uint16:
-        return (rgb.astype(np.float32) / 65535.0)
+        return rgb.astype(np.float32) / 65535.0
     if rgb.dtype == np.uint8:
-        return (rgb.astype(np.float32) / 255.0)
+        return rgb.astype(np.float32) / 255.0
     return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0)
 
 
-def _downscale_working_copy(rgb_f32: np.ndarray, max_edge: int = 800) -> tuple[np.ndarray, float]:
+def _downscale_working_copy(
+    rgb_f32: np.ndarray, max_edge: int = 800
+) -> tuple[np.ndarray, float]:
     """Downscale float32 RGB image so its longest edge is <= max_edge."""
     h, w = rgb_f32.shape[:2]
     long_edge = max(h, w)
@@ -74,9 +76,7 @@ def _downscale_working_copy(rgb_f32: np.ndarray, max_edge: int = 800) -> tuple[n
 
 def _luminance(rgb_f32: np.ndarray) -> np.ndarray:
     return (
-        0.2126 * rgb_f32[..., 0]
-        + 0.7152 * rgb_f32[..., 1]
-        + 0.0722 * rgb_f32[..., 2]
+        0.2126 * rgb_f32[..., 0] + 0.7152 * rgb_f32[..., 1] + 0.0722 * rgb_f32[..., 2]
     )
 
 
@@ -157,7 +157,9 @@ def _detect_edge_border_indices(
     top_ref, top_uni = _edge_ref(lum[:strip_h, :])
     bot_ref, bot_uni = _edge_ref(lum[h - strip_h :, :])
 
-    def _scan_inward(max_scan: int, get_line: Callable, ref: float, uni: bool) -> tuple[int, bool]:
+    def _scan_inward(
+        max_scan: int, get_line: Callable, ref: float, uni: bool
+    ) -> tuple[int, bool]:
         border_px = 0
         # Allow a tiny 1-px dust glitch inside a border if followed by >= 2 border lines
         consec_non_border = 0
@@ -179,7 +181,14 @@ def _detect_edge_border_indices(
             inner_start = border_px + 3
             inner_end = min(max_scan, inner_start + 6)
             if inner_end > inner_start:
-                inner_med = float(np.median([np.median(get_line(j)[0]) for j in range(inner_start, inner_end)]))
+                inner_med = float(
+                    np.median(
+                        [
+                            np.median(get_line(j)[0])
+                            for j in range(inner_start, inner_end)
+                        ]
+                    )
+                )
                 lip_end = border_px
                 for j in range(border_px, min(max_scan, border_px + 3)):
                     j_med = float(np.median(get_line(j)[0]))
@@ -193,11 +202,18 @@ def _detect_edge_border_indices(
 
         return border_px, True
 
-    left_px, has_left = _scan_inward(max_x_scan, lambda i: (lum[:, i], grad[:, i]), left_ref, left_uni)
-    right_px, has_right = _scan_inward(
-        max_x_scan, lambda i: (lum[:, w - 1 - i], grad[:, w - 1 - i]), right_ref, right_uni
+    left_px, has_left = _scan_inward(
+        max_x_scan, lambda i: (lum[:, i], grad[:, i]), left_ref, left_uni
     )
-    top_px, has_top = _scan_inward(max_y_scan, lambda i: (lum[i, :], grad[i, :]), top_ref, top_uni)
+    right_px, has_right = _scan_inward(
+        max_x_scan,
+        lambda i: (lum[:, w - 1 - i], grad[:, w - 1 - i]),
+        right_ref,
+        right_uni,
+    )
+    top_px, has_top = _scan_inward(
+        max_y_scan, lambda i: (lum[i, :], grad[i, :]), top_ref, top_uni
+    )
     bot_px, has_bot = _scan_inward(
         max_y_scan, lambda i: (lum[h - 1 - i, :], grad[h - 1 - i, :]), bot_ref, bot_uni
     )
@@ -399,13 +415,29 @@ def _estimate_edge_line_deskew_deg(
                 all_lines.append((angle, length, edge_name))
 
     if has_top:
-        _collect_band(edges[max(0, y0 - pad_y) : min(h, y0 + pad_y), :], horizontal=True, edge_name="top")
+        _collect_band(
+            edges[max(0, y0 - pad_y) : min(h, y0 + pad_y), :],
+            horizontal=True,
+            edge_name="top",
+        )
     if has_bot:
-        _collect_band(edges[max(0, y1 - pad_y) : min(h, y1 + pad_y), :], horizontal=True, edge_name="bot")
+        _collect_band(
+            edges[max(0, y1 - pad_y) : min(h, y1 + pad_y), :],
+            horizontal=True,
+            edge_name="bot",
+        )
     if has_left:
-        _collect_band(edges[:, max(0, x0 - pad_x) : min(w, x0 + pad_x)], horizontal=False, edge_name="left")
+        _collect_band(
+            edges[:, max(0, x0 - pad_x) : min(w, x0 + pad_x)],
+            horizontal=False,
+            edge_name="left",
+        )
     if has_right:
-        _collect_band(edges[:, max(0, x1 - pad_x) : min(w, x1 + pad_x)], horizontal=False, edge_name="right")
+        _collect_band(
+            edges[:, max(0, x1 - pad_x) : min(w, x1 + pad_x)],
+            horizontal=False,
+            edge_name="right",
+        )
 
     if not all_lines:
         return 0.0, False
@@ -476,9 +508,8 @@ def _trim_residual_edge_slivers(
             line = get_line(idx)
             l_med = float(np.median(line))
             l_p80 = float(np.percentile(line, 80))
-            is_bright_sliver = (
-                (l_med > 0.72 and l_med > inner_med + 0.20)
-                or (l_p80 > 0.78 and l_p80 > inner_p85 + 0.25)
+            is_bright_sliver = (l_med > 0.72 and l_med > inner_med + 0.20) or (
+                l_p80 > 0.78 and l_p80 > inner_p85 + 0.25
             )
             if is_bright_sliver:
                 trimmed = idx + 1
@@ -516,7 +547,9 @@ def _trim_residual_edge_slivers(
     return nx0, ny0, nx1, ny1, (dl > 0, dt > 0, dr > 0, db > 0)
 
 
-def _rotate_working_copy(rgb_f32: np.ndarray, angle_deg: float, center_xy: tuple[float, float]) -> np.ndarray:
+def _rotate_working_copy(
+    rgb_f32: np.ndarray, angle_deg: float, center_xy: tuple[float, float]
+) -> np.ndarray:
     if abs(angle_deg) < 1e-4:
         return rgb_f32
     h, w = rgb_f32.shape[:2]
@@ -550,7 +583,9 @@ def detect_single_frame_crop(
 
     rough_cx = ((x0 + x1) * 0.5) / w
     rough_cy = ((y0 + y1) * 0.5) / h
-    deskew_deg = _estimate_deskew_deg(work, (rough_cx, rough_cy), max_deskew_deg=max_deskew_deg)
+    deskew_deg = _estimate_deskew_deg(
+        work, (rough_cx, rough_cy), max_deskew_deg=max_deskew_deg
+    )
     skew_ambiguous = False
     if abs(deskew_deg) < 0.15:
         deskew_deg, skew_ambiguous = _estimate_edge_line_deskew_deg(
@@ -599,7 +634,12 @@ def detect_single_frame_crop(
     removed_w = 1.0 - crop_w
     removed_h = 1.0 - crop_h
 
-    def _is_low_contrast_unopposed(norm_trim: float, opp_detected: bool, edge_slice: np.ndarray, inner_slice: np.ndarray) -> bool:
+    def _is_low_contrast_unopposed(
+        norm_trim: float,
+        opp_detected: bool,
+        edge_slice: np.ndarray,
+        inner_slice: np.ndarray,
+    ) -> bool:
         if norm_trim <= 0.09 or opp_detected:
             return False
         if norm_trim > 0.18:
@@ -615,29 +655,74 @@ def detect_single_frame_crop(
     strip_x = max(2, int(w * 0.02))
     strip_y = max(2, int(h * 0.02))
     unopposed_deep_trim = (
-        _is_low_contrast_unopposed(norm_left, has_right, lum[:, :strip_x], lum[:, min(w - 1, x0) : min(w, x0 + strip_x * 2)])
-        or _is_low_contrast_unopposed(norm_right, has_left, lum[:, w - strip_x :], lum[:, max(0, x1 - strip_x * 2) : max(1, x1)])
-        or _is_low_contrast_unopposed(norm_top, has_bot, lum[:strip_y, :], lum[min(h - 1, y0) : min(h, y0 + strip_y * 2), :])
-        or _is_low_contrast_unopposed(norm_bot, has_top, lum[h - strip_y :, :], lum[max(0, y1 - strip_y * 2) : max(1, y1), :])
+        _is_low_contrast_unopposed(
+            norm_left,
+            has_right,
+            lum[:, :strip_x],
+            lum[:, min(w - 1, x0) : min(w, x0 + strip_x * 2)],
+        )
+        or _is_low_contrast_unopposed(
+            norm_right,
+            has_left,
+            lum[:, w - strip_x :],
+            lum[:, max(0, x1 - strip_x * 2) : max(1, x1)],
+        )
+        or _is_low_contrast_unopposed(
+            norm_top,
+            has_bot,
+            lum[:strip_y, :],
+            lum[min(h - 1, y0) : min(h, y0 + strip_y * 2), :],
+        )
+        or _is_low_contrast_unopposed(
+            norm_bot,
+            has_top,
+            lum[h - strip_y :, :],
+            lum[max(0, y1 - strip_y * 2) : max(1, y1), :],
+        )
     )
 
     # Dark-Frame Protection: never over-crop night shots, low-key frames, or dense negative skies.
-    if removed_w > dark_frame_max_trim or removed_h > dark_frame_max_trim or unopposed_deep_trim:
+    if (
+        removed_w > dark_frame_max_trim
+        or removed_h > dark_frame_max_trim
+        or unopposed_deep_trim
+    ):
         # Keep high-contrast non-dark flatbed/holder borders (up to 18%) and thin border trims
         # (<= 4%), while falling back conservatively on low-contrast or dark scene edges.
-        def _safe_edge_trim(norm_trim: float, edge_slice: np.ndarray, inner_slice: np.ndarray) -> float:
+        def _safe_edge_trim(
+            norm_trim: float, edge_slice: np.ndarray, inner_slice: np.ndarray
+        ) -> float:
             if norm_trim <= 0.08:
                 return min(norm_trim, 0.04)
             if norm_trim <= 0.18 and edge_slice.size > 0 and inner_slice.size > 0:
                 edge_med = float(np.median(edge_slice))
-                if edge_med >= 0.15 and abs(edge_med - float(np.median(inner_slice))) >= 0.18:
+                if (
+                    edge_med >= 0.15
+                    and abs(edge_med - float(np.median(inner_slice))) >= 0.18
+                ):
                     return norm_trim
             return 0.0
 
-        safe_left = _safe_edge_trim(norm_left, lum[:, :strip_x], lum[:, min(w - 1, x0) : min(w, x0 + strip_x * 2)])
-        safe_right = _safe_edge_trim(norm_right, lum[:, w - strip_x :], lum[:, max(0, x1 - strip_x * 2) : max(1, x1)])
-        safe_top = _safe_edge_trim(norm_top, lum[:strip_y, :], lum[min(h - 1, y0) : min(h, y0 + strip_y * 2), :])
-        safe_bot = _safe_edge_trim(norm_bot, lum[h - strip_y :, :], lum[max(0, y1 - strip_y * 2) : max(1, y1), :])
+        safe_left = _safe_edge_trim(
+            norm_left,
+            lum[:, :strip_x],
+            lum[:, min(w - 1, x0) : min(w, x0 + strip_x * 2)],
+        )
+        safe_right = _safe_edge_trim(
+            norm_right,
+            lum[:, w - strip_x :],
+            lum[:, max(0, x1 - strip_x * 2) : max(1, x1)],
+        )
+        safe_top = _safe_edge_trim(
+            norm_top,
+            lum[:strip_y, :],
+            lum[min(h - 1, y0) : min(h, y0 + strip_y * 2), :],
+        )
+        safe_bot = _safe_edge_trim(
+            norm_bot,
+            lum[h - strip_y :, :],
+            lum[max(0, y1 - strip_y * 2) : max(1, y1), :],
+        )
 
         crop_x = round(safe_left, 6)
         crop_y = round(safe_top, 6)
@@ -667,7 +752,11 @@ def detect_single_frame_crop(
         max(0, int(crop_y * h)) : min(h, int((crop_y + crop_h) * h)),
         max(0, int(crop_x * w)) : min(w, int((crop_x + crop_w) * w)),
     ]
-    inner_spread = float(np.percentile(inner_lum, 95) - np.percentile(inner_lum, 5)) if inner_lum.size else 0.0
+    inner_spread = (
+        float(np.percentile(inner_lum, 95) - np.percentile(inner_lum, 5))
+        if inner_lum.size
+        else 0.0
+    )
     any_border = has_left or has_top or has_right or has_bot
 
     if inner_spread < 0.03 and not any_border:
@@ -781,7 +870,9 @@ def _detect_holder_and_mask(work: np.ndarray) -> tuple[np.ndarray, np.ndarray, f
     k_sz = max(3, min(7, int(min(h, w) * 0.012) | 1))
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_sz, k_sz))
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, kernel)
-    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+    fg = cv2.morphologyEx(
+        fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    )
     return holder_color, fg, rim_spread
 
 
@@ -807,7 +898,10 @@ def _extract_grid_cells(
     # Try X-then-Y and Y-then-X splits and pick the cleaner decomposition.
     def _split_xy() -> list[tuple[int, int, int, int]]:
         x_segs = _find_gutter_splits(
-            fg, work, holder_color, axis=0,
+            fg,
+            work,
+            holder_color,
+            axis=0,
             min_gutter_px=min_gutter_x,
             max_fg_frac=max_fg_frac,
             max_color_dist=max_cdist,
@@ -816,7 +910,10 @@ def _extract_grid_cells(
         cells: list[tuple[int, int, int, int]] = []
         for x0, x1 in x_segs:
             y_segs = _find_gutter_splits(
-                fg[:, x0:x1], work[:, x0:x1], holder_color, axis=1,
+                fg[:, x0:x1],
+                work[:, x0:x1],
+                holder_color,
+                axis=1,
                 min_gutter_px=min_gutter_y,
                 max_fg_frac=max_fg_frac,
                 max_color_dist=max_cdist,
@@ -828,7 +925,10 @@ def _extract_grid_cells(
 
     def _split_yx() -> list[tuple[int, int, int, int]]:
         y_segs = _find_gutter_splits(
-            fg, work, holder_color, axis=1,
+            fg,
+            work,
+            holder_color,
+            axis=1,
             min_gutter_px=min_gutter_y,
             max_fg_frac=max_fg_frac,
             max_color_dist=max_cdist,
@@ -837,7 +937,10 @@ def _extract_grid_cells(
         cells: list[tuple[int, int, int, int]] = []
         for y0, y1 in y_segs:
             x_segs = _find_gutter_splits(
-                fg[y0:y1, :], work[y0:y1, :], holder_color, axis=0,
+                fg[y0:y1, :],
+                work[y0:y1, :],
+                holder_color,
+                axis=0,
                 min_gutter_px=min_gutter_x,
                 max_fg_frac=max_fg_frac,
                 max_color_dist=max_cdist,
@@ -883,12 +986,17 @@ def _extract_grid_cells(
     return valid_cells
 
 
-def _order_cells_reading_order(cells: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+def _order_cells_reading_order(
+    cells: list[tuple[int, int, int, int]],
+) -> list[tuple[int, int, int, int]]:
     """Order cells left-to-right, top-to-bottom (row-major)."""
     if len(cells) <= 1:
         return list(cells)
     # Sort by vertical center first to cluster into horizontal rows
-    with_centers = [((x0 + x1) * 0.5, (y0 + y1) * 0.5, y1 - y0, (x0, y0, x1, y1)) for (x0, y0, x1, y1) in cells]
+    with_centers = [
+        ((x0 + x1) * 0.5, (y0 + y1) * 0.5, y1 - y0, (x0, y0, x1, y1))
+        for (x0, y0, x1, y1) in cells
+    ]
     with_centers.sort(key=lambda item: item[1])
 
     rows: list[list[tuple[float, float, int, tuple[int, int, int, int]]]] = []
@@ -1022,8 +1130,12 @@ def detect_multiframe_layout(
             frames.append(
                 FrameGeometry(
                     frame_index=idx,
-                    crop_x=round(float(np.clip(sx0 / float(w) + sub.crop_x * rw, 0.0, 1.0)), 6),
-                    crop_y=round(float(np.clip(sy0 / float(h) + sub.crop_y * rh, 0.0, 1.0)), 6),
+                    crop_x=round(
+                        float(np.clip(sx0 / float(w) + sub.crop_x * rw, 0.0, 1.0)), 6
+                    ),
+                    crop_y=round(
+                        float(np.clip(sy0 / float(h) + sub.crop_y * rh, 0.0, 1.0)), 6
+                    ),
                     crop_w=round(float(np.clip(sub.crop_w * rw, 0.01, 1.0)), 6),
                     crop_h=round(float(np.clip(sub.crop_h * rh, 0.01, 1.0)), 6),
                     deskew_deg=sub.deskew_deg,

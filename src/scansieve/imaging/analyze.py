@@ -71,7 +71,9 @@ def _analyze_source_worker(task: _GeometryTask) -> _GeometryWorkerResult:
         for frame_geom in geom_res.frames:
             state = detect_image_state(arr, frame_geom, icc_bytes=task.icc_bytes)
             recipe = FrameRecipe(invert_negative=state.is_uninverted_neg)
-            reasons = tuple(dict.fromkeys([*frame_geom.review_reasons, *state.review_reasons]))
+            reasons = tuple(
+                dict.fromkeys([*frame_geom.review_reasons, *state.review_reasons])
+            )
             needs_review = frame_geom.needs_review or bool(reasons)
             frame_payloads.append(
                 FrameAnalysisPayload(
@@ -130,7 +132,9 @@ def analyze_catalog_geometry(
     status_summary = repo.get_status_summary()
     total_active = int(status_summary["source_files"]["active"])
     rows = repo.list_sources_for_geometry(recompute=recompute)
-    revisions_by_source = repo.get_frame_revisions_for_sources([int(r["id"]) for r in rows])
+    revisions_by_source = repo.get_frame_revisions_for_sources(
+        [int(r["id"]) for r in rows]
+    )
     skipped = max(0, total_active - len(rows))
 
     if job_id is None:
@@ -155,7 +159,9 @@ def analyze_catalog_geometry(
         has_proxy = proxy_abs is not None and proxy_abs.is_file()
         icc_raw = row["icc_bytes"]
         if has_proxy:
-            est_b = estimate_image_worker_bytes(1200, 1200, bit_depth=16, channels=3, stage="geometry")
+            est_b = estimate_image_worker_bytes(
+                1200, 1200, bit_depth=16, channels=3, stage="geometry"
+            )
         else:
             est_b = estimate_image_worker_bytes(
                 row["width"], row["height"], bit_depth=16, channels=3, stage="geometry"
@@ -172,7 +178,9 @@ def analyze_catalog_geometry(
             )
         )
 
-    worker_count = workers if workers is not None and workers >= 1 else default_worker_count()
+    worker_count = (
+        workers if workers is not None and workers >= 1 else default_worker_count()
+    )
     path_by_id = {int(row["id"]): str(row["abs_path_norm"]) for row in rows}
     analyzed = 0
     multiframe_sources = 0
@@ -195,7 +203,9 @@ def analyze_catalog_geometry(
                 nonlocal bw_frames, uninverted_frames, needs_review_frames
                 nonlocal errors, first_error, processed, last_ui_update
                 processed += 1
-                src_label = path_by_id.get(res.source_file_id, f"source#{res.source_file_id}")
+                src_label = path_by_id.get(
+                    res.source_file_id, f"source#{res.source_file_id}"
+                )
                 if res.error_message is not None:
                     errors += 1
                     err_entry = f"{src_label}: {res.error_message}"
@@ -208,11 +218,16 @@ def analyze_catalog_geometry(
                         is_multiframe=res.is_multiframe,
                         frames=res.frames,
                         allow_overwrite_analyzed=recompute,
-                        expected_frame_revisions=revisions_by_source.get(res.source_file_id, {}),
+                        expected_frame_revisions=revisions_by_source.get(
+                            res.source_file_id, {}
+                        ),
                     )
                     if not applied:
                         skipped += 1
-                        logger.info("Skipped stale geometry write for %s (modified mid-job)", src_label)
+                        logger.info(
+                            "Skipped stale geometry write for %s (modified mid-job)",
+                            src_label,
+                        )
                     else:
                         analyzed += 1
                         if res.is_multiframe:
@@ -247,7 +262,8 @@ def analyze_catalog_geometry(
             if total_tasks > 1 and worker_count > 1:
                 actual_workers = cap_workers_for_memory(
                     min(worker_count, total_tasks),
-                    max_task_bytes or estimate_image_worker_bytes(1200, 1200, stage="geometry"),
+                    max_task_bytes
+                    or estimate_image_worker_bytes(1200, 1200, stage="geometry"),
                 )
                 if actual_workers <= 1:
                     for t in tasks:
@@ -259,12 +275,16 @@ def analyze_catalog_geometry(
                         for _ in range(min(total_tasks, actual_workers * 2)):
                             in_flight.add(pool.submit(_analyze_source_worker, next(it)))
                         while in_flight:
-                            done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                            done, in_flight = wait(
+                                in_flight, return_when=FIRST_COMPLETED
+                            )
                             for fut in done:
                                 _record_geom(fut.result())
                                 nxt = next(it, None)
                                 if nxt is not None:
-                                    in_flight.add(pool.submit(_analyze_source_worker, nxt))
+                                    in_flight.add(
+                                        pool.submit(_analyze_source_worker, nxt)
+                                    )
             else:
                 for t in tasks:
                     _record_geom(_analyze_source_worker(t))
@@ -293,7 +313,9 @@ def analyze_catalog_geometry(
             f"({multiframe_sources} multi-frame, {bw_frames} B&W, {uninverted_frames} uninverted{err_suffix})"
         )
 
-    job_status = "failed" if (len(rows) > 0 and analyzed == 0 and errors > 0) else "completed"
+    job_status = (
+        "failed" if (len(rows) > 0 and analyzed == 0 and errors > 0) else "completed"
+    )
     repo.finish_job(
         job_id,
         status=job_status,

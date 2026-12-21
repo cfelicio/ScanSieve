@@ -27,13 +27,17 @@ class JobNotCancellableError(RuntimeError):
 class BackgroundJobRunner:
     """Single-lane background executor so catalog jobs never contend on SQLite."""
 
-    def __init__(self, paths: AppPaths, repo: CatalogRepository, *, no_ai: bool = False) -> None:
+    def __init__(
+        self, paths: AppPaths, repo: CatalogRepository, *, no_ai: bool = False
+    ) -> None:
         self.paths = paths
         self.repo = repo
         self.no_ai = no_ai
         # Clear any orphaned queued/running jobs left behind if the app previously exited mid-job.
         self.repo.reconcile_interrupted_jobs()
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scansieve-job")
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="scansieve-job"
+        )
         self._lock = threading.Lock()
         self._closed = False
         self._active_llama: LlamaServerManager | None = None
@@ -100,7 +104,9 @@ class BackgroundJobRunner:
         def _run() -> None:
             try:
                 try:
-                    scan_root(root_path, paths=self.paths, workers=workers, job_id=scan_job_id)
+                    scan_root(
+                        root_path, paths=self.paths, workers=workers, job_id=scan_job_id
+                    )
                 except Exception as exc:
                     self._fail_job_preserving_counts(scan_job_id, exc)
                     return
@@ -200,7 +206,9 @@ class BackgroundJobRunner:
     ) -> int:
         """Queue managed llama-server + VLM GGUF download job."""
         if self.no_ai:
-            raise ValueError("Server was started with --no-ai; AI downloads are disabled.")
+            raise ValueError(
+                "Server was started with --no-ai; AI downloads are disabled."
+            )
         self._ensure_open()
         job_id = self.repo.create_job(
             "ai_download",
@@ -493,7 +501,9 @@ class BackgroundJobRunner:
 
         def _run() -> None:
             try:
-                execute_export_run(run_id, paths=self.paths, workers=workers, job_id=job_id)
+                execute_export_run(
+                    run_id, paths=self.paths, workers=workers, job_id=job_id
+                )
             except Exception as exc:
                 self.repo.update_export_run(run_id, status="failed")
                 self._fail_job_preserving_counts(job_id, exc)

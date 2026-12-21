@@ -29,7 +29,9 @@ from tests.test_geometry import _make_textured_scene
 def running_server(data_dir: Path) -> Iterator[tuple[ScanSieveHTTPServer, int]]:
     server = create_server(port=0, data_dir=data_dir)
     port = int(server.server_address[1])
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     try:
         yield server, port
@@ -114,13 +116,20 @@ def test_host_header_validation_and_static_serving(tmp_path: Path) -> None:
     with running_server(tmp_path / "data") as (_, port):
         # Allowed Host headers
         for allowed in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"):
-            status, headers, body = _http_call(port, "GET", "/api/roots", host_header=allowed)
+            status, headers, body = _http_call(
+                port, "GET", "/api/roots", host_header=allowed
+            )
             assert status == 200
             assert "application/json" in headers["content-type"]
             assert json.loads(body)["roots"] == []
 
         # Rejected non-loopback Host headers
-        for bad_host in ("evil.com", "192.168.1.5:8420", "localhost.attacker.tld", "127.0.0.1:99999"):
+        for bad_host in (
+            "evil.com",
+            "192.168.1.5:8420",
+            "localhost.attacker.tld",
+            "127.0.0.1:99999",
+        ):
             status, data = _http_json(port, "GET", "/api/roots", host_header=bad_host)
             assert status == 403
             assert "non-loopback" in data["error"]
@@ -183,7 +192,9 @@ def test_end_to_end_api_workflow(tmp_path: Path) -> None:
     for idx in range(2):
         img = np.full((300, 450, 3), 1200, dtype=np.uint16)
         img[20:280, 25:425] = _make_textured_scene(260, 400, seed=50 + idx)
-        tifffile.imwrite(roll_b / f"frame_{idx:02d}.tif", img, photometric="rgb", metadata=None)
+        tifffile.imwrite(
+            roll_b / f"frame_{idx:02d}.tif", img, photometric="rgb", metadata=None
+        )
 
     data_dir = tmp_path / "data"
     with running_server(data_dir) as (_, port):
@@ -202,7 +213,10 @@ def test_end_to_end_api_workflow(tmp_path: Path) -> None:
 
         jobs = _wait_for_jobs_idle(port)
         assert any(j["job_type"] == "scan" and j["status"] == "completed" for j in jobs)
-        assert any(j["job_type"] == "analyze_geometry" and j["status"] == "completed" for j in jobs)
+        assert any(
+            j["job_type"] == "analyze_geometry" and j["status"] == "completed"
+            for j in jobs
+        )
 
         # 2. Check roots + folder breakdown + smart filter counts
         st_roots, roots_data = _http_json(port, "GET", "/api/roots")
@@ -246,16 +260,22 @@ def test_end_to_end_api_workflow(tmp_path: Path) -> None:
         assert page1["items"][0]["id"] != page2["items"][0]["id"]
 
         # 4. GET /api/frames/{id} & PATCH /api/frames/{id}
-        daylight_frame = next(f for f in all_frames["items"] if f["filename"] == "01_daylight.NEF")
+        daylight_frame = next(
+            f for f in all_frames["items"] if f["filename"] == "01_daylight.NEF"
+        )
         fid = daylight_frame["id"]
         st_det, detail = _http_json(port, "GET", f"/api/frames/{fid}")
         assert st_det == 200
         assert detail["source"]["icc_name"] == "Nikon Adobe RGB 4.0.0.3000"
 
         # Invalid rotation / date rejected with 400
-        bad_rot_st, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"rotation_deg": 45})
+        bad_rot_st, _ = _http_json(
+            port, "PATCH", f"/api/frames/{fid}", body={"rotation_deg": 45}
+        )
         assert bad_rot_st == 400
-        bad_date_st, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"date_iso": "1998-99-99"})
+        bad_date_st, _ = _http_json(
+            port, "PATCH", f"/api/frames/{fid}", body={"date_iso": "1998-99-99"}
+        )
         assert bad_date_st == 400
 
         # Valid PATCH persists crop, deskew, rotation, recipe, date, status, and clears needs_review
@@ -287,19 +307,28 @@ def test_end_to_end_api_workflow(tmp_path: Path) -> None:
         assert patched["needs_review"] is False
 
         # 5. Live before/after JPEG rendering & preview_recipe override
-        st_b, hdr_b, bytes_before = _http_call(port, "GET", f"/api/frames/{fid}/render?mode=before")
-        st_a, hdr_a, bytes_after = _http_call(port, "GET", f"/api/frames/{fid}/render?mode=after")
+        st_b, hdr_b, bytes_before = _http_call(
+            port, "GET", f"/api/frames/{fid}/render?mode=before"
+        )
+        st_a, hdr_a, bytes_after = _http_call(
+            port, "GET", f"/api/frames/{fid}/render?mode=after"
+        )
         assert st_b == 200 and hdr_b["content-type"] == "image/jpeg"
         assert st_a == 200 and hdr_a["content-type"] == "image/jpeg"
 
-        bright_recipe = quote(json.dumps({"exposure_ev": 2.2, "contrast": 0.4, "auto_levels": True}))
+        bright_recipe = quote(
+            json.dumps({"exposure_ev": 2.2, "contrast": 0.4, "auto_levels": True})
+        )
         st_p, _, bytes_preview = _http_call(
             port,
             "GET",
             f"/api/frames/{fid}/render?mode=after&preview_recipe={bright_recipe}",
         )
         assert st_p == 200
-        with Image.open(io.BytesIO(bytes_after)) as im_a, Image.open(io.BytesIO(bytes_preview)) as im_p:
+        with (
+            Image.open(io.BytesIO(bytes_after)) as im_a,
+            Image.open(io.BytesIO(bytes_preview)) as im_p,
+        ):
             arr_a = np.asarray(im_a, dtype=np.float32)
             arr_p = np.asarray(im_p, dtype=np.float32)
             assert arr_p.mean() > arr_a.mean() + 10.0
@@ -358,7 +387,11 @@ def test_end_to_end_api_workflow(tmp_path: Path) -> None:
             port,
             "POST",
             "/api/frames/batch",
-            body={"action": "apply_recipe", "frame_ids": roll_b_ids, "source_frame_id": fid},
+            body={
+                "action": "apply_recipe",
+                "frame_ids": roll_b_ids,
+                "source_frame_id": fid,
+            },
         )
         assert st_rec == 200 and rec_res["updated_count"] == 2
 
@@ -394,7 +427,9 @@ def test_end_to_end_api_workflow(tmp_path: Path) -> None:
         assert dated_res["total"] == 3
 
         # 8. Test auto_resplit on the multi-frame strip source
-        strip_frame = next(f for f in all_frames["items"] if f["filename"] == "05_flatbed_strip.tif")
+        strip_frame = next(
+            f for f in all_frames["items"] if f["filename"] == "05_flatbed_strip.tif"
+        )
         st_resplit, resplit_res = _http_json(
             port,
             "POST",
@@ -438,7 +473,11 @@ def test_fs_roots_and_list_endpoints(tmp_path: Path) -> None:
         )
         assert st_list == 200
         assert list_data["scan_file_count"] == 1
-        assert [it["name"] for it in list_data["items"]] == ["AlphaRoll", "BetaRoll", "data"]
+        assert [it["name"] for it in list_data["items"]] == [
+            "AlphaRoll",
+            "BetaRoll",
+            "data",
+        ]
 
         st_bad, _ = _http_json(
             port,
@@ -469,7 +508,10 @@ def test_fs_roots_and_list_endpoints(tmp_path: Path) -> None:
 def test_csrf_protection_origin_sec_fetch_and_content_type(tmp_path: Path) -> None:
     """AUD-001: Reject cross-origin, wrong-port, cross-site, and non-JSON POST/PATCH/PUT calls."""
     with running_server(tmp_path / "data") as (_, port):
-        def _raw_post(path: str, headers: dict[str, str], body: bytes) -> tuple[int, dict]:
+
+        def _raw_post(
+            path: str, headers: dict[str, str], body: bytes
+        ) -> tuple[int, dict]:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             try:
                 conn.request("POST", path, body=body, headers=headers)
@@ -490,7 +532,10 @@ def test_csrf_protection_origin_sec_fetch_and_content_type(tmp_path: Path) -> No
         # 2. Wrong-port loopback Origin -> 403
         st, _ = _raw_post(
             "/api/crop/settings",
-            {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port + 1}"},
+            {
+                "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{port + 1}",
+            },
             b'{"aspect_mode": "keep"}',
         )
         assert st == 403
@@ -538,7 +583,10 @@ def test_api_type_errors_return_400_and_413_closes_connection(tmp_path: Path) ->
 
     with running_server(tmp_path / "data") as (_, port):
         st, root_res = _http_json(
-            port, "POST", "/api/roots", body={"path": str(src_root), "auto_analyze": False}
+            port,
+            "POST",
+            "/api/roots",
+            body={"path": str(src_root), "auto_analyze": False},
         )
         assert st == 202
         _wait_for_jobs_idle(port)
@@ -546,10 +594,14 @@ def test_api_type_errors_return_400_and_413_closes_connection(tmp_path: Path) ->
         _, frames_res = _http_json(port, "GET", "/api/frames")
         fid = frames_res["items"][0]["id"]
 
-        st_null_rot, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"rotation_deg": None})
+        st_null_rot, _ = _http_json(
+            port, "PATCH", f"/api/frames/{fid}", body={"rotation_deg": None}
+        )
         assert st_null_rot == 400
 
-        st_bad_crop, _ = _http_json(port, "PATCH", f"/api/frames/{fid}", body={"crop_x": "bad"})
+        st_bad_crop, _ = _http_json(
+            port, "PATCH", f"/api/frames/{fid}", body={"crop_x": "bad"}
+        )
         assert st_bad_crop == 400
 
         # Oversized Content-Length (> 8 MiB) must return 413 and Connection: close
@@ -568,7 +620,9 @@ def test_api_type_errors_return_400_and_413_closes_connection(tmp_path: Path) ->
             conn.close()
 
 
-def test_thumbnail_invalidation_prevents_stale_cache_write(tmp_path: Path, monkeypatch) -> None:
+def test_thumbnail_invalidation_prevents_stale_cache_write(
+    tmp_path: Path, monkeypatch
+) -> None:
     """AUD-015: Concurrent invalidate_thumbnail during render must not leave a stale cached file."""
     import threading
     from scansieve.web import cache as web_cache
@@ -605,7 +659,9 @@ def test_thumbnail_invalidation_prevents_stale_cache_write(tmp_path: Path, monke
     assert not web_cache.thumb_path_for_frame(paths, 42).exists()
 
 
-def test_job_runner_shutdown_does_not_deadlock_during_vlm(tmp_path: Path, monkeypatch) -> None:
+def test_job_runner_shutdown_does_not_deadlock_during_vlm(
+    tmp_path: Path, monkeypatch
+) -> None:
     """AUD-002: BackgroundJobRunner.shutdown() must not deadlock when a VLM worker is active."""
     import threading
     from scansieve.web.jobs import BackgroundJobRunner
@@ -648,7 +704,9 @@ def test_job_runner_shutdown_does_not_deadlock_during_vlm(tmp_path: Path, monkey
     st.join(timeout=1.0)
 
 
-def test_delete_root_removes_from_catalog_and_preserves_source_files(tmp_path: Path) -> None:
+def test_delete_root_removes_from_catalog_and_preserves_source_files(
+    tmp_path: Path,
+) -> None:
     """DELETE /api/roots/<id> removes catalog entries & cached previews without touching source files."""
     src_root = tmp_path / "scans_to_remove"
     src_root.mkdir()
@@ -662,7 +720,10 @@ def test_delete_root_removes_from_catalog_and_preserves_source_files(tmp_path: P
 
     with running_server(tmp_path / "data") as (_, port):
         st, root_res = _http_json(
-            port, "POST", "/api/roots", body={"path": str(src_root), "auto_analyze": False}
+            port,
+            "POST",
+            "/api/roots",
+            body={"path": str(src_root), "auto_analyze": False},
         )
         assert st == 202
         _wait_for_jobs_idle(port)
@@ -694,7 +755,9 @@ def test_server_startup_reconciles_interrupted_jobs(tmp_path: Path) -> None:
     paths = get_app_paths(data_dir)
     paths.ensure_dirs()
     repo = CatalogRepository(paths.db_path)
-    j1 = repo.create_job("analyze_vlm", total_items=10, message="AI 3/10", status="running")
+    j1 = repo.create_job(
+        "analyze_vlm", total_items=10, message="AI 3/10", status="running"
+    )
     j2 = repo.create_job("scan", total_items=5, message="Queued scan", status="queued")
 
     with running_server(data_dir) as (_, port):
@@ -751,7 +814,9 @@ def test_cancel_vlm_job_endpoint_stops_active_analysis(
         job_id = start_body["job"]["id"]
         assert entered.wait(timeout=3.0)
 
-        st_cancel, cancel_body = _http_json(port, "POST", f"/api/jobs/{job_id}/cancel", body={})
+        st_cancel, cancel_body = _http_json(
+            port, "POST", f"/api/jobs/{job_id}/cancel", body={}
+        )
         assert st_cancel == 200
         assert cancel_body["job"]["id"] == job_id
         assert cancelled_seen.wait(timeout=3.0)
@@ -766,12 +831,18 @@ def test_cancel_vlm_job_endpoint_stops_active_analysis(
         assert st_404 == 404
 
 
-def test_thumbnail_cache_invalidates_on_revision_and_isolates_app_paths(tmp_path: Path) -> None:
+def test_thumbnail_cache_invalidates_on_revision_and_isolates_app_paths(
+    tmp_path: Path,
+) -> None:
     """AUD-037: Thumbnails reflect background revision updates and isolate lock state per data_dir."""
     from scansieve.config import get_app_paths
     from scansieve.db.repository import CatalogRepository, FrameAnalysisPayload
     from scansieve.db.scanner import scan_root
-    from scansieve.web.cache import ProxyMemoryCache, _get_thumb_state, get_or_build_thumbnail
+    from scansieve.web.cache import (
+        ProxyMemoryCache,
+        _get_thumb_state,
+        get_or_build_thumbnail,
+    )
 
     scans_a = tmp_path / "scans_a"
     scans_a.mkdir()
@@ -835,7 +906,9 @@ def test_http_framing_rest_validation_and_fs_guards(tmp_path: Path) -> None:
         resp.read()
         assert resp.status == 200
         assert resp.getheader("X-Frame-Options") == "DENY"
-        assert "frame-ancestors 'none'" in (resp.getheader("Content-Security-Policy") or "")
+        assert "frame-ancestors 'none'" in (
+            resp.getheader("Content-Security-Policy") or ""
+        )
         conn.close()
 
         # Transfer-Encoding rejected (501)
@@ -911,7 +984,13 @@ def test_job_runner_rejects_non_vlm_cancel_submit_after_shutdown_and_preserves_c
 
     def _slow_geom(**kwargs):
         repo = CatalogRepository(kwargs["paths"].db_path)
-        repo.update_job(kwargs["job_id"], status="running", total_items=5, completed_items=3, failed_items=0)
+        repo.update_job(
+            kwargs["job_id"],
+            status="running",
+            total_items=5,
+            completed_items=3,
+            failed_items=0,
+        )
         entered.set()
         release.wait(timeout=3.0)
         raise RuntimeError("boom after progress")
@@ -944,10 +1023,3 @@ def test_job_runner_rejects_non_vlm_cancel_submit_after_shutdown_and_preserves_c
     with pytest.raises(RuntimeError, match="shutting down"):
         runner.submit_geometry_analysis()
     assert len(repo.list_jobs(limit=20)) == count_before
-
-
-
-
-
-
-

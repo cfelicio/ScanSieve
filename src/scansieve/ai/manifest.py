@@ -14,7 +14,13 @@ from typing import Any
 LLAMA_CPP_RELEASE_TAG = "b12780"
 
 VALID_BACKENDS: tuple[str, ...] = ("auto", "cuda", "vulkan", "metal", "cpu")
-VALID_MODEL_PROFILES: tuple[str, ...] = ("lite", "default", "qwen3_8b", "quality", "ultra")
+VALID_MODEL_PROFILES: tuple[str, ...] = (
+    "lite",
+    "default",
+    "qwen3_8b",
+    "quality",
+    "ultra",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +48,9 @@ class RuntimeBinarySpec:
 
     @property
     def total_size_bytes(self) -> int:
-        return self.archive.size_bytes + sum(c.size_bytes for c in self.companion_archives)
+        return self.archive.size_bytes + sum(
+            c.size_bytes for c in self.companion_archives
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,7 +393,9 @@ def _probe_vulkan(os_name: str) -> bool:
         try:
             import winreg
 
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Khronos\Vulkan\Drivers") as key:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Khronos\Vulkan\Drivers"
+            ) as key:
                 idx = 0
                 while True:
                     try:
@@ -483,7 +493,9 @@ def get_runtime_spec(
     """Resolve the pinned llama.cpp runtime binary spec for a target platform and backend."""
     clean_backend = backend.strip().lower()
     if clean_backend not in VALID_BACKENDS:
-        raise ValueError(f"Unsupported backend {backend!r}; expected one of {VALID_BACKENDS}")
+        raise ValueError(
+            f"Unsupported backend {backend!r}; expected one of {VALID_BACKENDS}"
+        )
 
     resolved_os = normalize_os_name(os_name)
     resolved_arch = normalize_arch(arch)
@@ -506,7 +518,9 @@ def get_model_profile(profile_id: str = "default") -> ModelProfileSpec:
     """Return a pinned VLM model profile from VALID_MODEL_PROFILES."""
     clean_id = profile_id.strip().lower()
     if clean_id not in MODEL_PROFILES:
-        raise ValueError(f"Unknown model profile {profile_id!r}; expected one of {VALID_MODEL_PROFILES}")
+        raise ValueError(
+            f"Unknown model profile {profile_id!r}; expected one of {VALID_MODEL_PROFILES}"
+        )
     return MODEL_PROFILES[clean_id]
 
 

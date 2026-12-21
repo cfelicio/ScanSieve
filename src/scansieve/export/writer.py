@@ -158,9 +158,13 @@ def _stage_viewing_copy(
 ) -> tuple[Path, int]:
     fmt = viewing_format.strip().lower()
     if fmt == "avif" and not features.check("avif"):
-        raise RuntimeError("AVIF export requested, but Pillow AVIF support is not available")
+        raise RuntimeError(
+            "AVIF export requested, but Pillow AVIF support is not available"
+        )
     if fmt == "webp" and not features.check("webp"):
-        raise RuntimeError("WebP export requested, but Pillow WebP support is not available")
+        raise RuntimeError(
+            "WebP export requested, but Pillow WebP support is not available"
+        )
 
     work = view_f32
     if max_edge is not None and max_edge > 0:
@@ -221,7 +225,9 @@ def export_frame_files(
 ) -> ExportWriteResult:
     """Load untouched full-res source, render 16-bit geometry/recipe, and write outputs atomically."""
     arr, img_meta = load_full_image(source_path)
-    icc_bytes = icc_bytes_override if icc_bytes_override is not None else img_meta.icc_bytes
+    icc_bytes = (
+        icc_bytes_override if icc_bytes_override is not None else img_meta.icc_bytes
+    )
 
     merged_meta = FrameExportMetadata(
         date_iso=meta.date_iso,
@@ -330,7 +336,11 @@ def export_frame_files(
                 break
 
         try:
-            if profile.overwrite and master_tmp is not None and final_master_dest is not None:
+            if (
+                profile.overwrite
+                and master_tmp is not None
+                and final_master_dest is not None
+            ):
                 if viewing_tmp is not None and final_master_dest.is_file():
                     master_backup = _staged_temp_path(final_master_dest)
                     final_master_dest.replace(master_backup)
@@ -353,7 +363,11 @@ def export_frame_files(
                         pass
                 elif master_published or reserved_master:
                     final_master_dest.unlink(missing_ok=True)
-            if not viewing_published and reserved_viewing and final_viewing_dest is not None:
+            if (
+                not viewing_published
+                and reserved_viewing
+                and final_viewing_dest is not None
+            ):
                 final_viewing_dest.unlink(missing_ok=True)
             raise
         finally:

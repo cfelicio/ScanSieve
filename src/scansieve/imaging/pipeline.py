@@ -54,7 +54,9 @@ def _to_float32_rgb(img_rgb: np.ndarray) -> tuple[np.ndarray, np.dtype]:
     if orig_dtype == np.uint8:
         return rgb.astype(np.float32) / 255.0, orig_dtype
     if np.issubdtype(orig_dtype, np.floating):
-        return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0), np.dtype(np.float32)
+        return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0), np.dtype(
+            np.float32
+        )
     raise TypeError(f"Unsupported pixel dtype for rendering: {orig_dtype}")
 
 
@@ -133,7 +135,9 @@ def _invert_negative_f32(img_f32: np.ndarray, *, is_bw: bool) -> np.ndarray:
         dmin_scalar = max(float(np.percentile(lin, 99.0)), 1e-4)
         norm = np.clip(lin / dmin_scalar, 1e-5, 1.0)
     else:
-        dmin = np.maximum(np.percentile(lin, 99.0, axis=(0, 1)).astype(np.float32), 1e-4)
+        dmin = np.maximum(
+            np.percentile(lin, 99.0, axis=(0, 1)).astype(np.float32), 1e-4
+        )
         norm = np.clip(lin / dmin[None, None, :], 1e-5, 1.0)
 
     # Optical density above film base: D = -log10(T / T_base)
@@ -142,14 +146,18 @@ def _invert_negative_f32(img_f32: np.ndarray, *, is_bw: bool) -> np.ndarray:
         dmax = max(float(np.percentile(density, 99.5)), 1e-3)
         pos_lin = np.clip(density / dmax, 0.0, 1.0)
     else:
-        dmax = np.maximum(np.percentile(density, 99.5, axis=(0, 1)).astype(np.float32), 1e-3)
+        dmax = np.maximum(
+            np.percentile(density, 99.5, axis=(0, 1)).astype(np.float32), 1e-3
+        )
         pos_lin = np.clip(density / dmax[None, None, :], 0.0, 1.0)
 
     # Gamma curve back to working display space
     return np.power(pos_lin, 1.0 / 2.2).astype(np.float32, copy=False)
 
 
-def _auto_levels_f32(img_f32: np.ndarray, recipe: FrameRecipe, *, is_bw: bool) -> np.ndarray:
+def _auto_levels_f32(
+    img_f32: np.ndarray, recipe: FrameRecipe, *, is_bw: bool
+) -> np.ndarray:
     """Step 3: Luminance-linked or WB-blended per-channel percentile stretch."""
     low_pct = float(recipe.clip_low_pct)
     high_pct = 100.0 - float(recipe.clip_high_pct)
@@ -169,7 +177,9 @@ def _auto_levels_f32(img_f32: np.ndarray, recipe: FrameRecipe, *, is_bw: bool) -
         safe_span = np.where(span > 1e-4, span, 1.0)
         per_ch = np.where(
             span[None, None, :] > 1e-4,
-            np.clip((img_f32 - ch_lo[None, None, :]) / safe_span[None, None, :], 0.0, 1.0),
+            np.clip(
+                (img_f32 - ch_lo[None, None, :]) / safe_span[None, None, :], 0.0, 1.0
+            ),
             img_f32,
         )
         alpha = float(recipe.wb_strength)
@@ -214,9 +224,9 @@ def _apply_manual_adjustments_f32(
         )
         out = np.clip(out * gains[None, None, :], 0.0, 1.0)
 
-    lum = (
-        0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]
-    )[..., None]
+    lum = (0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2])[
+        ..., None
+    ]
     if is_bw:
         out = np.repeat(lum, 3, axis=-1)
     elif abs(recipe.saturation) > 1e-6:
@@ -256,7 +266,9 @@ def render_frame(
     return _from_float32_rgb(toned_f32, orig_dtype)
 
 
-def _encode_srgb_jpeg(arr: np.ndarray, icc_bytes: bytes | None, quality: int = 90) -> bytes:
+def _encode_srgb_jpeg(
+    arr: np.ndarray, icc_bytes: bytes | None, quality: int = 90
+) -> bytes:
     pil_img = to_srgb_uint8(arr, icc_bytes)
     buf = io.BytesIO()
     pil_img.save(

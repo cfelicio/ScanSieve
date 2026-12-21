@@ -36,11 +36,15 @@ def _sanitize_xml_text(value: str) -> str:
     return _XML_ILLEGAL_CTRL_RE.sub("", value)
 
 
-def _sanitize_argfile_value(value: str, field_name: str, *, reject_newlines: bool = False) -> str:
+def _sanitize_argfile_value(
+    value: str, field_name: str, *, reject_newlines: bool = False
+) -> str:
     """Ensure a value written into ExifTool's line-delimited -@ argfile stays strictly single-line."""
     if reject_newlines:
         if any(ch in value for ch in ("\r", "\n", "\x00")):
-            raise ValueError(f"Unsafe control character or newline in ExifTool {field_name}: {value!r}")
+            raise ValueError(
+                f"Unsafe control character or newline in ExifTool {field_name}: {value!r}"
+            )
         return value
     cleaned = _ARGFILE_WS_RE.sub(" ", value)
     cleaned = _ARGFILE_CTRL_RE.sub("", cleaned).strip()
@@ -70,7 +74,9 @@ def find_exiftool() -> str | None:
     return shutil.which("exiftool")
 
 
-def format_exif_datetime(raw_iso: str | None, *, default_time: str = "12:00:00") -> str | None:
+def format_exif_datetime(
+    raw_iso: str | None, *, default_time: str = "12:00:00"
+) -> str | None:
     """Convert full YYYY-MM-DD[THH:MM:SS] into EXIF 'YYYY:MM:DD HH:MM:SS' format."""
     if not raw_iso or not raw_iso.strip():
         return None
@@ -117,8 +123,12 @@ def build_xmp_packet(meta: FrameExportMetadata) -> bytes:
         )
     if meta.date_iso and meta.date_iso.strip():
         clean_photo_date = _sanitize_xml_text(meta.date_iso.strip())
-        attrs.append(f'photoshop:DateCreated="{html.escape(clean_photo_date, quote=True)}"')
-        attrs.append(f'scansieve:PhotoDate="{html.escape(clean_photo_date, quote=True)}"')
+        attrs.append(
+            f'photoshop:DateCreated="{html.escape(clean_photo_date, quote=True)}"'
+        )
+        attrs.append(
+            f'scansieve:PhotoDate="{html.escape(clean_photo_date, quote=True)}"'
+        )
     if meta.scanner_make:
         attrs.append(
             f'tiff:Make="{html.escape(_sanitize_xml_text(meta.scanner_make.strip()), quote=True)}"'
@@ -132,10 +142,16 @@ def build_xmp_packet(meta: FrameExportMetadata) -> bytes:
     if meta.record_source_provenance:
         prov = build_provenance_comment(meta)
         if prov:
-            extra_elems.append(f"<dc:source>{html.escape(_sanitize_xml_text(prov))}</dc:source>")
+            extra_elems.append(
+                f"<dc:source>{html.escape(_sanitize_xml_text(prov))}</dc:source>"
+            )
         rel_clean = _sanitize_xml_text(meta.source_rel_path.replace(chr(92), "/"))
-        extra_elems.append(f"<scansieve:SourceRelPath>{html.escape(rel_clean)}</scansieve:SourceRelPath>")
-        extra_elems.append(f"<scansieve:FrameIndex>{int(meta.frame_index)}</scansieve:FrameIndex>")
+        extra_elems.append(
+            f"<scansieve:SourceRelPath>{html.escape(rel_clean)}</scansieve:SourceRelPath>"
+        )
+        extra_elems.append(
+            f"<scansieve:FrameIndex>{int(meta.frame_index)}</scansieve:FrameIndex>"
+        )
 
     body_xml = "".join(extra_elems)
     packet = (
@@ -157,7 +173,9 @@ def build_xmp_packet(meta: FrameExportMetadata) -> bytes:
     return packet.encode("utf-8")
 
 
-def _format_exif_date_or_partial(raw_iso: str | None, *, default_time: str = "12:00:00") -> str | None:
+def _format_exif_date_or_partial(
+    raw_iso: str | None, *, default_time: str = "12:00:00"
+) -> str | None:
     full = format_exif_datetime(raw_iso, default_time=default_time)
     if full is not None:
         return full
@@ -199,7 +217,9 @@ def build_pillow_exif_bytes(meta: FrameExportMetadata) -> bytes:
 
     prov = build_provenance_comment(meta)
     if prov:
-        exif_ifd[_EXIF_USER_COMMENT] = _encode_exif_user_comment(prov, little_endian=False)
+        exif_ifd[_EXIF_USER_COMMENT] = _encode_exif_user_comment(
+            prov, little_endian=False
+        )
 
     return exif.tobytes()
 
@@ -229,13 +249,19 @@ def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
         if file_size < 16:
             return False
         if file_size > 0xFFFF0000:
-            logger.warning("Skipping classic TIFF ExifIFD append on >4 GiB file: %s", tiff_path.name)
+            logger.warning(
+                "Skipping classic TIFF ExifIFD append on >4 GiB file: %s",
+                tiff_path.name,
+            )
             return False
 
         fh.seek(0)
         header = fh.read(8)
         if header[:4] != b"II\x2a\x00":
-            logger.warning("Skipping classic LE TIFF ExifIFD append on non-classic header: %s", tiff_path.name)
+            logger.warning(
+                "Skipping classic LE TIFF ExifIFD append on non-classic header: %s",
+                tiff_path.name,
+            )
             return False
 
         ifd0_off = struct.unpack_from("<I", header, 4)[0]
@@ -275,10 +301,18 @@ def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
         for tag_id, field_type, count, payload in exif_entries:
             if len(payload) <= 4:
                 padded4 = payload.ljust(4, b"\x00")
-                exif_block.extend(struct.pack("<HHI", tag_id, field_type, count) + padded4)
+                exif_block.extend(
+                    struct.pack("<HHI", tag_id, field_type, count) + padded4
+                )
             else:
                 exif_block.extend(
-                    struct.pack("<HHII", tag_id, field_type, count, val_cursor + len(exif_values))
+                    struct.pack(
+                        "<HHII",
+                        tag_id,
+                        field_type,
+                        count,
+                        val_cursor + len(exif_values),
+                    )
                 )
                 exif_values.extend(payload)
                 if len(exif_values) % 2:
@@ -291,10 +325,15 @@ def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
             tail_buf.append(0)
         new_ifd0_off = file_size + len(tail_buf)
         if new_ifd0_off > 0xFFFF0000:
-            logger.warning("Skipping ExifIFD append; offset exceeds 32-bit classic TIFF limit: %s", tiff_path.name)
+            logger.warning(
+                "Skipping ExifIFD append; offset exceeds 32-bit classic TIFF limit: %s",
+                tiff_path.name,
+            )
             return False
 
-        existing_entries.append((_EXIF_IFD_TAG, struct.pack("<HHII", _EXIF_IFD_TAG, 4, 1, exif_ifd_off)))
+        existing_entries.append(
+            (_EXIF_IFD_TAG, struct.pack("<HHII", _EXIF_IFD_TAG, 4, 1, exif_ifd_off))
+        )
         existing_entries.sort(key=lambda item: item[0])
 
         tail_buf.extend(struct.pack("<H", len(existing_entries)))
@@ -309,7 +348,9 @@ def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
     return True
 
 
-def apply_exiftool_metadata(target_path: Path, meta: FrameExportMetadata, exiftool_bin: str) -> None:
+def apply_exiftool_metadata(
+    target_path: Path, meta: FrameExportMetadata, exiftool_bin: str
+) -> None:
     """Run exiftool on a staged output file via a UTF-8 argfile for Unicode safety."""
     import tempfile
 
@@ -358,7 +399,9 @@ def apply_exiftool_metadata(target_path: Path, meta: FrameExportMetadata, exifto
         model_clean = _sanitize_argfile_value(meta.scanner_model, "scanner_model")
         if model_clean:
             arg_lines.append(f"-Model={model_clean}")
-    sw_clean = _sanitize_argfile_value(build_software_string(meta.scanner_software), "software")
+    sw_clean = _sanitize_argfile_value(
+        build_software_string(meta.scanner_software), "software"
+    )
     if sw_clean:
         arg_lines.append(f"-Software={sw_clean}")
 
@@ -369,15 +412,21 @@ def apply_exiftool_metadata(target_path: Path, meta: FrameExportMetadata, exifto
             arg_lines.append(f"-EXIF:UserComment={prov_clean}")
             arg_lines.append(f"-XMP-dc:Source={prov_clean}")
 
-    safe_target = _sanitize_argfile_value(str(target_path), "target_path", reject_newlines=True)
+    safe_target = _sanitize_argfile_value(
+        str(target_path), "target_path", reject_newlines=True
+    )
     if safe_target.startswith("#"):
         safe_target = str(target_path.resolve())
-        safe_target = _sanitize_argfile_value(safe_target, "target_path", reject_newlines=True)
+        safe_target = _sanitize_argfile_value(
+            safe_target, "target_path", reject_newlines=True
+        )
     arg_lines.append("--")
     arg_lines.append(safe_target)
 
     if any(ch in line for line in arg_lines for ch in ("\r", "\n", "\x00")):
-        raise ValueError("ExifTool argfile line contains forbidden newline or NUL character")
+        raise ValueError(
+            "ExifTool argfile line contains forbidden newline or NUL character"
+        )
 
     argfile_path: Path | None = None
     try:

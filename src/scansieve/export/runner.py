@@ -137,8 +137,12 @@ def _export_frame_worker(task: _ExportWorkerTask) -> _ExportWorkerResult:
             export_item_id=task.export_item_id,
             frame_id=task.frame_id,
             success=True,
-            master_path=str(write_res.master_path) if write_res.master_path is not None else None,
-            viewing_path=str(write_res.viewing_path) if write_res.viewing_path is not None else None,
+            master_path=str(write_res.master_path)
+            if write_res.master_path is not None
+            else None,
+            viewing_path=str(write_res.viewing_path)
+            if write_res.viewing_path is not None
+            else None,
             rel_path=task.rel_path,
         )
     except Exception as exc:
@@ -181,12 +185,16 @@ def _build_worker_tasks(
                 scan_datetime=str(r["scan_datetime"]) if r["scan_datetime"] else None,
                 scanner_make=str(r["scanner_make"]) if r["scanner_make"] else None,
                 scanner_model=str(r["scanner_model"]) if r["scanner_model"] else None,
-                scanner_software=str(r["scanner_software"]) if r["scanner_software"] else None,
+                scanner_software=str(r["scanner_software"])
+                if r["scanner_software"]
+                else None,
                 dpi_x=float(r["dpi_x"]) if r["dpi_x"] is not None else None,
                 dpi_y=float(r["dpi_y"]) if r["dpi_y"] is not None else None,
                 profile_json=profile_json,
                 master_dest=Path(str(r["master_path"])) if r["master_path"] else None,
-                viewing_dest=Path(str(r["viewing_path"])) if r["viewing_path"] else None,
+                viewing_dest=Path(str(r["viewing_path"]))
+                if r["viewing_path"]
+                else None,
                 use_exiftool=use_exiftool,
             )
         )
@@ -382,8 +390,12 @@ def execute_export_run(
         ),
         default=estimate_image_worker_bytes(2000, 1500, stage="export"),
     )
-    resolved_workers = max(1, workers if workers is not None else default_worker_count())
-    resolved_workers = cap_workers_for_memory(min(resolved_workers, len(tasks)), max_task_bytes)
+    resolved_workers = max(
+        1, workers if workers is not None else default_worker_count()
+    )
+    resolved_workers = cap_workers_for_memory(
+        min(resolved_workers, len(tasks)), max_task_bytes
+    )
 
     batch_done = 0
     batch_failed = 0
@@ -467,7 +479,11 @@ def execute_export_run(
         if skipped_offline_count > 0
         else None
     )
-    offline_suffix = f"; skipped {skipped_offline_count} offline" if skipped_offline_count > 0 else ""
+    offline_suffix = (
+        f"; skipped {skipped_offline_count} offline"
+        if skipped_offline_count > 0
+        else ""
+    )
     summary_msg = (
         f"Export run #{run_id} {run_status}: {done_count}/{total} exported, "
         f"{failed_count} failed{offline_suffix} ({elapsed_ms:.0f} ms)"

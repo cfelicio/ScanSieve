@@ -21,7 +21,11 @@ def _s15fixed16(val: float) -> int:
 
 
 def _xyz_tag(x: float, y: float, z: float) -> bytes:
-    return b"XYZ " + b"\x00\x00\x00\x00" + struct.pack(">iii", _s15fixed16(x), _s15fixed16(y), _s15fixed16(z))
+    return (
+        b"XYZ "
+        + b"\x00\x00\x00\x00"
+        + struct.pack(">iii", _s15fixed16(x), _s15fixed16(y), _s15fixed16(z))
+    )
 
 
 def _desc_tag(description: str) -> bytes:
@@ -47,7 +51,9 @@ def _curv_gamma_tag(gamma: float) -> bytes:
     return b"curv" + b"\x00\x00\x00\x00" + struct.pack(">IH", 1, u8fixed8)
 
 
-def build_synthetic_adobe_rgb_icc(description: str = "Nikon Adobe RGB 4.0.0.3000") -> bytes:
+def build_synthetic_adobe_rgb_icc(
+    description: str = "Nikon Adobe RGB 4.0.0.3000",
+) -> bytes:
     """Build a valid ICC v2 RGB display profile (Adobe RGB primaries, gamma 2.2) for testing."""
     # Adobe RGB (1998) primaries adapted to D50
     tag_payloads: list[tuple[bytes, bytes]] = [
@@ -75,12 +81,35 @@ def build_synthetic_adobe_rgb_icc(description: str = "Nikon Adobe RGB 4.0.0.3000
 
     total_size = data_offset + len(body)
     header = bytearray(128)
-    struct.pack_into(">I4sI4s4s4s", header, 0, total_size, b"lcms", 0x02400000, b"mntr", b"RGB ", b"XYZ ")
+    struct.pack_into(
+        ">I4sI4s4s4s",
+        header,
+        0,
+        total_size,
+        b"lcms",
+        0x02400000,
+        b"mntr",
+        b"RGB ",
+        b"XYZ ",
+    )
     struct.pack_into(">HHHHHH", header, 24, 2026, 1, 1, 0, 0, 0)
     struct.pack_into(">4s4s", header, 36, b"acsp", b"APPL")
-    struct.pack_into(">Iiii", header, 64, 0, _s15fixed16(0.9642), _s15fixed16(1.0), _s15fixed16(0.8249))
+    struct.pack_into(
+        ">Iiii",
+        header,
+        64,
+        0,
+        _s15fixed16(0.9642),
+        _s15fixed16(1.0),
+        _s15fixed16(0.8249),
+    )
 
-    return bytes(header) + struct.pack(">I", tag_count) + bytes(table_entries) + bytes(body)
+    return (
+        bytes(header)
+        + struct.pack(">I", tag_count)
+        + bytes(table_entries)
+        + bytes(body)
+    )
 
 
 def write_nikon_subifd_nef(path: Path, full_u16: np.ndarray, icc_bytes: bytes) -> None:
@@ -151,7 +180,9 @@ def test_nikon_subifd_selection_uint16_and_root_inheritance(tmp_path: Path) -> N
 
 
 def test_epson_single_page_tiff_and_cm_dpi_conversion(tmp_path: Path) -> None:
-    img_u16 = np.linspace(0, 65535, 120 * 180 * 3, dtype=np.uint16).reshape((120, 180, 3))
+    img_u16 = np.linspace(0, 65535, 120 * 180 * 3, dtype=np.uint16).reshape(
+        (120, 180, 3)
+    )
     tiff_path = tmp_path / "epson_frame.tiff"
     tifffile.imwrite(
         tiff_path,
@@ -214,7 +245,12 @@ def test_separate_ir_page_detection_prefers_rgb_plane(tmp_path: Path) -> None:
     path = tmp_path / "split_ir.tif"
     with tifffile.TiffWriter(path) as tif:
         tif.write(rgb_u16, photometric="rgb", metadata=None)
-        tif.write(ir_u16, photometric="minisblack", metadata=None, extratags=[(285, 2, None, "Infrared", True)])
+        tif.write(
+            ir_u16,
+            photometric="minisblack",
+            metadata=None,
+            extratags=[(285, 2, None, "Infrared", True)],
+        )
 
     arr, meta = load_full_image(path)
     assert meta.channels == 3
@@ -229,17 +265,26 @@ def test_unsupported_extension_raises(tmp_path: Path) -> None:
         inspect_file(bad)
 
 
-def test_loader_rejects_unsupported_formats_handles_bool_resunit_and_be_u16(tmp_path: Path) -> None:
+def test_loader_rejects_unsupported_formats_handles_bool_resunit_and_be_u16(
+    tmp_path: Path,
+) -> None:
     """AUD-044: Explicit errors for float/signed/CMYK/gray+alpha; bool->0/255; ResolutionUnit=1->None; >u2 ok."""
     # 1. Float32 TIFF rejected explicitly instead of silent truncation
     flt = tmp_path / "float32.tif"
-    tifffile.imwrite(flt, np.full((16, 16, 3), 0.5, dtype=np.float32), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        flt,
+        np.full((16, 16, 3), 0.5, dtype=np.float32),
+        photometric="rgb",
+        metadata=None,
+    )
     with pytest.raises(ValueError, match="floating-point"):
         load_full_image(flt)
 
     # 2. Signed int16 TIFF rejected explicitly
     s16 = tmp_path / "signed16.tif"
-    tifffile.imwrite(s16, np.full((16, 16, 3), -10, dtype=np.int16), photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        s16, np.full((16, 16, 3), -10, dtype=np.int16), photometric="rgb", metadata=None
+    )
     with pytest.raises(ValueError, match="signed integer"):
         load_full_image(s16)
 

@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from scansieve.config import AppPaths, DEFAULT_SERVER_HOST, DEFAULT_SERVER_PORT, get_app_paths
+from scansieve.config import (
+    AppPaths,
+    DEFAULT_SERVER_HOST,
+    DEFAULT_SERVER_PORT,
+    get_app_paths,
+)
 from scansieve.db.repository import CatalogRepository
 from scansieve.web.cache import ProxyMemoryCache
 from scansieve.web.jobs import BackgroundJobRunner
@@ -110,7 +115,9 @@ class ScanSieveHTTPServer(ThreadingHTTPServer):
         no_ai: bool = False,
     ) -> None:
         if server_address[0] != DEFAULT_SERVER_HOST:
-            raise ValueError(f"ScanSieve server must bind strictly to {DEFAULT_SERVER_HOST}")
+            raise ValueError(
+                f"ScanSieve server must bind strictly to {DEFAULT_SERVER_HOST}"
+            )
         paths.ensure_dirs()
         self.paths = paths
         self.no_ai = no_ai
@@ -203,7 +210,9 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
     def _check_host(self, *, close_on_error: bool = False) -> bool:
         if is_valid_loopback_host(self.headers.get("Host")):
             return True
-        payload = json.dumps({"error": "Forbidden: non-loopback Host header"}).encode("utf-8")
+        payload = json.dumps({"error": "Forbidden: non-loopback Host header"}).encode(
+            "utf-8"
+        )
         self._send_bytes(
             HTTPStatus.FORBIDDEN,
             "application/json; charset=utf-8",
@@ -219,8 +228,12 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         close_err = self._has_request_body_headers()
 
         origin = self.headers.get("Origin")
-        if origin is not None and not is_valid_loopback_origin(origin, self.server.server_port):
-            payload = json.dumps({"error": "Forbidden: cross-origin request rejected"}).encode("utf-8")
+        if origin is not None and not is_valid_loopback_origin(
+            origin, self.server.server_port
+        ):
+            payload = json.dumps(
+                {"error": "Forbidden: cross-origin request rejected"}
+            ).encode("utf-8")
             self._send_bytes(
                 HTTPStatus.FORBIDDEN,
                 "application/json; charset=utf-8",
@@ -247,10 +260,17 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         if method == "DELETE" and self._has_request_body_headers():
             require_json_ct = True
         if require_json_ct:
-            ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            ct = (
+                (self.headers.get("Content-Type") or "")
+                .split(";", 1)[0]
+                .strip()
+                .lower()
+            )
             if ct != "application/json":
                 payload = json.dumps(
-                    {"error": "Unsupported Media Type: Content-Type must be application/json"}
+                    {
+                        "error": "Unsupported Media Type: Content-Type must be application/json"
+                    }
                 ).encode("utf-8")
                 self._send_bytes(
                     HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
@@ -272,7 +292,9 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
             return b""
         clean_len = raw_len.strip()
         if not re.fullmatch(r"[0-9]+", clean_len):
-            raise _RequestBodyError("Invalid Content-Length header", HTTPStatus.BAD_REQUEST)
+            raise _RequestBodyError(
+                "Invalid Content-Length header", HTTPStatus.BAD_REQUEST
+            )
         length = int(clean_len)
         if length == 0:
             return b""
@@ -318,7 +340,9 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
             content_type = guessed or "application/octet-stream"
 
         data = target.read_bytes()
-        cache_ctrl = "no-cache" if suffix in (".html", ".js", ".css") else "public, max-age=3600"
+        cache_ctrl = (
+            "no-cache" if suffix in (".html", ".js", ".css") else "public, max-age=3600"
+        )
         self._send_bytes(
             HTTPStatus.OK,
             content_type,
@@ -338,7 +362,11 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
             if not self._check_csrf(method):
                 return
             try:
-                raw_body = self._read_request_body() if method in ("POST", "PATCH", "PUT") else b""
+                raw_body = (
+                    self._read_request_body()
+                    if method in ("POST", "PATCH", "PUT")
+                    else b""
+                )
             except _RequestBodyError as exc:
                 payload = json.dumps({"error": str(exc)}).encode("utf-8")
                 self._send_bytes(
@@ -351,7 +379,9 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
                 return
 
             api_method = "GET" if method == "HEAD" else method
-            resp = self.server.api_router.dispatch(api_method, req_path, parsed.query, raw_body)
+            resp = self.server.api_router.dispatch(
+                api_method, req_path, parsed.query, raw_body
+            )
             self._send_api_response(resp, send_body=send_body)
             return
 
@@ -360,7 +390,9 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
             return
 
         payload = json.dumps({"error": "Method not allowed"}).encode("utf-8")
-        self._send_bytes(HTTPStatus.METHOD_NOT_ALLOWED, "application/json; charset=utf-8", payload)
+        self._send_bytes(
+            HTTPStatus.METHOD_NOT_ALLOWED, "application/json; charset=utf-8", payload
+        )
 
     def do_GET(self) -> None:
         self._handle_request("GET", send_body=True)
@@ -387,7 +419,9 @@ def create_server(
 ) -> ScanSieveHTTPServer:
     """Create a loopback ScanSieveHTTPServer bound strictly to 127.0.0.1."""
     resolved_paths = paths or get_app_paths(data_dir)
-    return ScanSieveHTTPServer((DEFAULT_SERVER_HOST, port), paths=resolved_paths, no_ai=no_ai)
+    return ScanSieveHTTPServer(
+        (DEFAULT_SERVER_HOST, port), paths=resolved_paths, no_ai=no_ai
+    )
 
 
 def run_server(

@@ -39,7 +39,9 @@ def test_ui_smoke_layouts_shortcuts_modals_and_export_bounds(tmp_path: Path) -> 
     data_dir, first_frame_id = _seed_catalog(tmp_path)
     srv = create_server(port=0, data_dir=data_dir, no_ai=True)
     port = int(srv.server_port)
-    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     th.start()
 
     console_errors: list[str] = []
@@ -50,13 +52,17 @@ def test_ui_smoke_layouts_shortcuts_modals_and_export_bounds(tmp_path: Path) -> 
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.on(
                 "console",
-                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                lambda msg: (
+                    console_errors.append(msg.text) if msg.type == "error" else None
+                ),
             )
             page.on(
                 "response",
-                lambda resp: http_errors.append(f"{resp.status} {resp.url}")
-                if resp.status >= 400
-                else None,
+                lambda resp: (
+                    http_errors.append(f"{resp.status} {resp.url}")
+                    if resp.status >= 400
+                    else None
+                ),
             )
 
             base_url = f"http://127.0.0.1:{port}/"

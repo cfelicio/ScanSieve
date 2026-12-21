@@ -246,7 +246,9 @@ def scan_root(
 
     discovered = _discover_scan_files(root_path, on_progress=_on_discover_progress)
 
-    worker_count = workers if workers is not None and workers >= 1 else default_worker_count()
+    worker_count = (
+        workers if workers is not None and workers >= 1 else default_worker_count()
+    )
     repo.update_job(
         job_id,
         status="running",
@@ -295,7 +297,12 @@ def scan_root(
                 continue
 
             snap = existing.get(rel_path)
-            if snap is not None and snap.file_size == file_size and snap.mtime_ns == mtime_ns and snap.sha256_head == sha_head:
+            if (
+                snap is not None
+                and snap.file_size == file_size
+                and snap.mtime_ns == mtime_ns
+                and snap.sha256_head == sha_head
+            ):
                 has_previews = (
                     snap.preview_rel_path is not None
                     and snap.proxy_rel_path is not None
@@ -363,10 +370,17 @@ def scan_root(
             )
 
             def _record_payload(payload: SourceIngestPayload) -> None:
-                nonlocal ingested, ingest_errors, first_error, processed_tasks, last_ui_update
+                nonlocal \
+                    ingested, \
+                    ingest_errors, \
+                    first_error, \
+                    processed_tasks, \
+                    last_ui_update
                 source_file_id = repo.upsert_source_and_ensure_frame(payload)
                 if payload.status == "active":
-                    invalidate_thumbnails(app_paths, repo.get_source_frame_ids(source_file_id))
+                    invalidate_thumbnails(
+                        app_paths, repo.get_source_frame_ids(source_file_id)
+                    )
                 processed_tasks += 1
                 if payload.status == "active":
                     ingested += 1
@@ -394,10 +408,14 @@ def scan_root(
 
             if total_tasks > 1 and worker_count > 1:
                 est_bytes = max(
-                    estimate_image_worker_bytes(2000, 1500, bit_depth=16, channels=3, stage="scan"),
+                    estimate_image_worker_bytes(
+                        2000, 1500, bit_depth=16, channels=3, stage="scan"
+                    ),
                     *(int(t.file_size) * 5 for t in tasks),
                 )
-                actual_workers = cap_workers_for_memory(min(worker_count, total_tasks), est_bytes)
+                actual_workers = cap_workers_for_memory(
+                    min(worker_count, total_tasks), est_bytes
+                )
                 if actual_workers <= 1:
                     for t in tasks:
                         _record_payload(_ingest_single_file_worker(t))
@@ -407,14 +425,20 @@ def scan_root(
                         it = iter(tasks)
                         in_flight = set()
                         for _ in range(min(total_tasks, actual_workers * 2)):
-                            in_flight.add(pool.submit(_ingest_single_file_worker, next(it)))
+                            in_flight.add(
+                                pool.submit(_ingest_single_file_worker, next(it))
+                            )
                         while in_flight:
-                            done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                            done, in_flight = wait(
+                                in_flight, return_when=FIRST_COMPLETED
+                            )
                             for fut in done:
                                 _record_payload(fut.result())
                                 nxt = next(it, None)
                                 if nxt is not None:
-                                    in_flight.add(pool.submit(_ingest_single_file_worker, nxt))
+                                    in_flight.add(
+                                        pool.submit(_ingest_single_file_worker, nxt)
+                                    )
             else:
                 for t in tasks:
                     _record_payload(_ingest_single_file_worker(t))
@@ -422,7 +446,9 @@ def scan_root(
         errors = discovery_errors + ingest_errors
 
         missing_rel_paths = [
-            rel for rel, snap in existing.items() if rel not in seen_rel_paths and snap.status != "offline"
+            rel
+            for rel, snap in existing.items()
+            if rel not in seen_rel_paths and snap.status != "offline"
         ]
         marked_offline = repo.mark_source_files_offline(root_id, missing_rel_paths)
         repo.mark_root_online(root_id, is_online=True, scanned=True)
@@ -437,7 +463,11 @@ def scan_root(
         raise
 
     completed_total = skipped_unchanged + ingested
-    job_status = "failed" if (len(discovered) > 0 and completed_total == 0 and errors > 0) else "completed"
+    job_status = (
+        "failed"
+        if (len(discovered) > 0 and completed_total == 0 and errors > 0)
+        else "completed"
+    )
     err_suffix = f", {errors} error(s)" if errors > 0 else ""
     if first_error and errors > 0:
         err_suffix += f": {first_error}"

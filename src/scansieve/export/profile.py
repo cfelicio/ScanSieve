@@ -22,7 +22,10 @@ PRESET_FOLDER_TEMPLATES: dict[str, tuple[str, str]] = {
         "{rel_dir}/{year}/{year}-{month}/{stem}_f{frame:02d}",
         "{rel_dir}/Undated/{stem}",
     ),
-    "by_date": ("{year}/{year}-{month}/{stem}_f{frame:02d}", "Undated/{rel_dir}/{stem}"),
+    "by_date": (
+        "{year}/{year}-{month}/{stem}_f{frame:02d}",
+        "Undated/{rel_dir}/{stem}",
+    ),
 }
 
 DEFAULT_FOLDER_ORGANIZATION: FolderOrganizationMode = "preserve"
@@ -40,7 +43,9 @@ class ExportProfile(BaseModel):
     scope: Literal["approved", "non_rejected", "all", "selection"] = "approved"
     export_masters: bool = True
     master_mode: Literal["toned_master", "geometry_only_master"] = "toned_master"
-    master_compression: Literal["zstd", "adobe_deflate", "lzw", "none"] = "adobe_deflate"
+    master_compression: Literal["zstd", "adobe_deflate", "lzw", "none"] = (
+        "adobe_deflate"
+    )
 
     export_viewing: bool = True
     viewing_format: Literal["jpeg", "avif", "webp"] = "jpeg"
@@ -63,15 +68,27 @@ class ExportProfile(BaseModel):
             return data
         out = dict(data)
         raw_mode = out.get("folder_organization")
-        has_dated = "dated_template" in out and str(out.get("dated_template") or "").strip()
-        has_undated = "undated_template" in out and str(out.get("undated_template") or "").strip()
+        has_dated = (
+            "dated_template" in out and str(out.get("dated_template") or "").strip()
+        )
+        has_undated = (
+            "undated_template" in out and str(out.get("undated_template") or "").strip()
+        )
 
         if raw_mode is None:
             if has_dated or has_undated:
-                d_val = str(out.get("dated_template") or PRESET_FOLDER_TEMPLATES["by_date"][0]).strip()
-                u_val = str(out.get("undated_template") or PRESET_FOLDER_TEMPLATES["by_date"][1]).strip()
+                d_val = str(
+                    out.get("dated_template") or PRESET_FOLDER_TEMPLATES["by_date"][0]
+                ).strip()
+                u_val = str(
+                    out.get("undated_template") or PRESET_FOLDER_TEMPLATES["by_date"][1]
+                ).strip()
                 matched = next(
-                    (k for k, pair in PRESET_FOLDER_TEMPLATES.items() if pair == (d_val, u_val)),
+                    (
+                        k
+                        for k, pair in PRESET_FOLDER_TEMPLATES.items()
+                        if pair == (d_val, u_val)
+                    ),
                     "custom",
                 )
                 out["folder_organization"] = matched
@@ -133,7 +150,9 @@ class ExportProfile(BaseModel):
     @model_validator(mode="after")
     def _check_outputs_enabled(self) -> ExportProfile:
         if not self.export_masters and not self.export_viewing:
-            raise ValueError("At least one of export_masters or export_viewing must be enabled")
+            raise ValueError(
+                "At least one of export_masters or export_viewing must be enabled"
+            )
         return self
 
 
@@ -258,10 +277,14 @@ def render_frame_stem_relpath(
 
 
 def _norm_key(path: Path) -> str:
-    return unicodedata.normalize("NFC", os.path.normpath(str(path.resolve()))).casefold()
+    return unicodedata.normalize(
+        "NFC", os.path.normpath(str(path.resolve()))
+    ).casefold()
 
 
-def _safe_join(base_dir: Path, subdir: str, rel_no_ext: str, ext: str) -> tuple[Path, str]:
+def _safe_join(
+    base_dir: Path, subdir: str, rel_no_ext: str, ext: str
+) -> tuple[Path, str]:
     sub_parts = _sanitize_rel_segments(subdir)
     rel_parts = _sanitize_rel_segments(rel_no_ext)
     if not rel_parts:
@@ -296,7 +319,9 @@ def plan_export_paths(
                 if parent.is_dir():
                     with os.scandir(parent) as it:
                         for entry in it:
-                            names.add(unicodedata.normalize("NFC", entry.name).casefold())
+                            names.add(
+                                unicodedata.normalize("NFC", entry.name).casefold()
+                            )
             except OSError:
                 pass
             dir_existing_cache[parent] = names
@@ -353,7 +378,9 @@ def plan_export_paths(
                     claimed_keys.add(_norm_key(viewing_path))
                 for p in (master_path, viewing_path):
                     if p is not None and os.name == "nt" and len(str(p)) >= 260:
-                        logger.warning("Export path length >= 260 chars on Windows: %s", p)
+                        logger.warning(
+                            "Export path length >= 260 chars on Windows: %s", p
+                        )
                 planned.append(
                     PlannedExportPaths(
                         frame_id=frame_id,

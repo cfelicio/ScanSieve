@@ -108,8 +108,12 @@ def test_unmounted_root_preserves_catalog_and_user_edits(tmp_path: Path) -> None
     assert summary["frames"]["approved"] == 2
 
     with repo.connection() as conn:
-        rows = conn.execute("SELECT status, date_iso, date_source FROM frames").fetchall()
-        assert all(r["status"] == "approved" and r["date_iso"] == "1998-07-14" for r in rows)
+        rows = conn.execute(
+            "SELECT status, date_iso, date_source FROM frames"
+        ).fetchall()
+        assert all(
+            r["status"] == "approved" and r["date_iso"] == "1998-07-14" for r in rows
+        )
 
 
 def test_cli_inspect_scan_and_status(tmp_path: Path) -> None:
@@ -118,7 +122,9 @@ def test_cli_inspect_scan_and_status(tmp_path: Path) -> None:
     scans_dir.mkdir()
     icc_bytes = build_synthetic_adobe_rgb_icc("Nikon Adobe RGB 4.0.0.3000")
     nef_path = scans_dir / "01.NEF"
-    write_nikon_subifd_nef(nef_path, np.full((64, 96, 3), 20000, dtype=np.uint16), icc_bytes)
+    write_nikon_subifd_nef(
+        nef_path, np.full((64, 96, 3), 20000, dtype=np.uint16), icc_bytes
+    )
 
     data_dir = tmp_path / "data"
 
@@ -130,7 +136,9 @@ def test_cli_inspect_scan_and_status(tmp_path: Path) -> None:
     assert "Nikon Adobe RGB 4.0.0.3000" in inspect_res.stdout
     assert "2015-08-05T19:40:44" in inspect_res.stdout
 
-    scan_res = runner.invoke(app, ["scan", str(scans_dir), "--workers", "2", "--data-dir", str(data_dir)])
+    scan_res = runner.invoke(
+        app, ["scan", str(scans_dir), "--workers", "2", "--data-dir", str(data_dir)]
+    )
     assert scan_res.exit_code == 0
     assert "Ingested     : 1" in scan_res.stdout
 
@@ -191,7 +199,9 @@ def test_scan_root_reports_discovery_oserror_and_marks_job_failed_on_crash(
     def _crash_worker(_task):
         raise RuntimeError("simulated worker crash")
 
-    monkeypatch.setattr("scansieve.db.scanner._ingest_single_file_worker", _crash_worker)
+    monkeypatch.setattr(
+        "scansieve.db.scanner._ingest_single_file_worker", _crash_worker
+    )
     try:
         scan_root(scans_dir, paths=paths, workers=1)
     except RuntimeError:
@@ -217,8 +227,12 @@ def test_memory_worker_cap_and_tight_deskew_padding() -> None:
     from scansieve.imaging.geometry import FrameGeometry
     from scansieve.imaging.pipeline import apply_geometry_f32
 
-    huge_est = estimate_image_worker_bytes(6000, 4000, bit_depth=16, channels=3, stage="export")
-    tiny_est = estimate_image_worker_bytes(600, 400, bit_depth=16, channels=3, stage="export")
+    huge_est = estimate_image_worker_bytes(
+        6000, 4000, bit_depth=16, channels=3, stage="export"
+    )
+    tiny_est = estimate_image_worker_bytes(
+        600, 400, bit_depth=16, channels=3, stage="export"
+    )
     assert huge_est > tiny_est
 
     # 2 GiB budget should clamp 16 huge export workers well below 16, while allowing small jobs
@@ -268,5 +282,3 @@ def test_config_env_strip_expanduser_runtime_tmp_and_cli_flags(
     )
     assert noai_res.exit_code == 0
     assert "ignored" in noai_res.output.lower()
-
-

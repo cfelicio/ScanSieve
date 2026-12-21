@@ -79,7 +79,10 @@ def list_directory(raw_path: str | Path | None = None) -> dict[str, Any]:
                     if entry.is_dir(follow_symlinks=False):
                         subdirs.append({"name": entry.name, "path": entry.path})
                     elif entry.is_file(follow_symlinks=False):
-                        if not entry.name.startswith("._") and Path(entry.name).suffix.lower() in SUPPORTED_EXTENSIONS:
+                        if (
+                            not entry.name.startswith("._")
+                            and Path(entry.name).suffix.lower() in SUPPORTED_EXTENSIONS
+                        ):
                             scan_file_count += 1
                 except OSError:
                     continue
@@ -105,7 +108,12 @@ def create_directory(parent_path: str | Path, folder_name: str) -> dict[str, str
     if not raw_parent:
         raise ValueError("Parent path is required")
     clean_name = str(folder_name or "").strip()
-    if not clean_name or clean_name in (".", "..") or "/" in clean_name or "\\" in clean_name:
+    if (
+        not clean_name
+        or clean_name in (".", "..")
+        or "/" in clean_name
+        or "\\" in clean_name
+    ):
         raise ValueError("Folder name must be a single valid directory name")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in clean_name):
         raise ValueError("Folder name contains control characters")

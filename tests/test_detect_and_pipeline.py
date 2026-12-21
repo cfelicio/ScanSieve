@@ -23,12 +23,16 @@ def test_bw_silver_detection_neutral_and_tinted() -> None:
     # Pure neutral B&W gradient with slight dark border (border must be ignored)
     h, w = 300, 450
     canvas = np.full((h, w, 3), 1000, dtype=np.uint16)
-    canvas[:, :20, 0] = 50000  # Colorful fake border outside crop to prove inner-crop isolation!
+    canvas[:, :20, 0] = (
+        50000  # Colorful fake border outside crop to prove inner-crop isolation!
+    )
     grad = np.linspace(4000, 60000, (w - 40), dtype=np.uint16)[None, :]
     bw_inner = np.repeat(grad, h - 40, axis=0)
     canvas[20 : h - 20, 20 : w - 20] = np.stack([bw_inner, bw_inner, bw_inner], axis=-1)
 
-    geom = FrameGeometry(crop_x=20 / w, crop_y=20 / h, crop_w=(w - 40) / w, crop_h=(h - 40) / h)
+    geom = FrameGeometry(
+        crop_x=20 / w, crop_y=20 / h, crop_w=(w - 40) / w, crop_h=(h - 40) / h
+    )
     state = detect_image_state(canvas, geom)
     assert state.is_bw is True
     assert state.is_uninverted_neg is False
@@ -36,8 +40,12 @@ def test_bw_silver_detection_neutral_and_tinted() -> None:
 
     # Warm-tinted silver print (slight uniform sepia warmth)
     tinted = canvas.copy()
-    tinted[20 : h - 20, 20 : w - 20, 0] = np.clip(bw_inner.astype(np.int32) + 2500, 0, 65535).astype(np.uint16)
-    tinted[20 : h - 20, 20 : w - 20, 2] = np.clip(bw_inner.astype(np.int32) - 2000, 0, 65535).astype(np.uint16)
+    tinted[20 : h - 20, 20 : w - 20, 0] = np.clip(
+        bw_inner.astype(np.int32) + 2500, 0, 65535
+    ).astype(np.uint16)
+    tinted[20 : h - 20, 20 : w - 20, 2] = np.clip(
+        bw_inner.astype(np.int32) - 2000, 0, 65535
+    ).astype(np.uint16)
     tinted_state = detect_image_state(tinted, geom)
     assert tinted_state.is_bw is True
 
@@ -60,9 +68,17 @@ def test_orange_mask_uninverted_negative_detection_and_inversion() -> None:
     # Build a positive test scene (dark shadow patch, midtone gray patch, bright sky patch)
     h, w = 240, 360
     pos = np.full((h, w, 3), 0.45, dtype=np.float32)
-    pos[:80, :] = [0.05, 0.05, 0.06]       # Deep shadow -> becomes bright orange mask on negative
-    pos[80:160, :] = [0.40, 0.45, 0.50]    # Midtone
-    pos[160:, :] = [0.88, 0.85, 0.80]      # Bright highlight -> becomes dense dark on negative
+    pos[:80, :] = [
+        0.05,
+        0.05,
+        0.06,
+    ]  # Deep shadow -> becomes bright orange mask on negative
+    pos[80:160, :] = [0.40, 0.45, 0.50]  # Midtone
+    pos[160:, :] = [
+        0.88,
+        0.85,
+        0.80,
+    ]  # Bright highlight -> becomes dense dark on negative
 
     # Simulate physical C-41 orange-mask negative transmittance: base * 10^(-1.2 * pos_lin)
     pos_lin = np.power(pos, 2.2)
@@ -78,7 +94,9 @@ def test_orange_mask_uninverted_negative_detection_and_inversion() -> None:
     assert UNINVERTED_NEGATIVE_REASON in state.review_reasons
 
     # Render with invert_negative=True -> top shadow region must become dark, bottom highlight bright
-    recipe = FrameRecipe(invert_negative=True, auto_levels=True, auto_wb=True, wb_strength=0.8)
+    recipe = FrameRecipe(
+        invert_negative=True, auto_levels=True, auto_wb=True, wb_strength=0.8
+    )
     inverted_u16 = render_frame(neg_u16, geom, recipe, is_bw=False)
     assert inverted_u16.dtype == np.uint16
 
@@ -112,7 +130,9 @@ def test_bw_mode_forces_neutral_even_with_auto_wb_and_saturation() -> None:
     arr[..., 1] = 30000
     arr[..., 2] = 20000
 
-    recipe = FrameRecipe(auto_levels=True, auto_wb=True, wb_strength=1.0, warmth=0.5, saturation=0.8)
+    recipe = FrameRecipe(
+        auto_levels=True, auto_wb=True, wb_strength=1.0, warmth=0.5, saturation=0.8
+    )
     out = render_frame(arr, FrameGeometry(), recipe, is_bw=True)
     assert out.dtype == np.uint16
     assert np.array_equal(out[..., 0], out[..., 1])
@@ -133,7 +153,9 @@ def test_uint16_fullres_vs_proxy_render_mathematical_parity() -> None:
     # Exact 2x downscale to 1200x800 proxy (like generate_previews)
     proxy_u16 = full_u16.reshape(800, 2, 1200, 2, 3).mean(axis=(1, 3)).astype(np.uint16)
 
-    geom = FrameGeometry(crop_x=0.05, crop_y=0.05, crop_w=0.90, crop_h=0.90, rotation_deg=90)
+    geom = FrameGeometry(
+        crop_x=0.05, crop_y=0.05, crop_w=0.90, crop_h=0.90, rotation_deg=90
+    )
     recipe = FrameRecipe(
         auto_levels=True,
         auto_wb=True,
@@ -156,12 +178,18 @@ def test_uint16_fullres_vs_proxy_render_mathematical_parity() -> None:
         recipe,
     )
     proxy_rot_f32 = np.rot90(proxy_rendered_f32, k=-1)
-    max_u16_f32_diff = float(np.max(np.abs((proxy_rendered_u16.astype(np.float32) / 65535.0) - proxy_rot_f32)))
+    max_u16_f32_diff = float(
+        np.max(
+            np.abs((proxy_rendered_u16.astype(np.float32) / 65535.0) - proxy_rot_f32)
+        )
+    )
     assert max_u16_f32_diff < 1e-4
 
     # Downscale full-res rendered output 2x and compare against proxy rendered output
     # Note: 0.90 crop of (1600, 2400) rotated 90 deg has shape (2160, 1440, 3)
-    full_down = full_rendered_u16.reshape(1080, 2, 720, 2, 3).mean(axis=(1, 3)) / 65535.0
+    full_down = (
+        full_rendered_u16.reshape(1080, 2, 720, 2, 3).mean(axis=(1, 3)) / 65535.0
+    )
     proxy_norm = proxy_rendered_u16.astype(np.float32) / 65535.0
     mean_diff = float(np.mean(np.abs(full_down - proxy_norm)))
     assert mean_diff == pytest.approx(0.0, abs=0.003)
@@ -178,12 +206,17 @@ def test_compute_before_after_produces_icc_managed_jpegs() -> None:
     geom = FrameGeometry(crop_x=20 / w, crop_y=20 / h, crop_w=200 / w, crop_h=120 / h)
     recipe = FrameRecipe(auto_levels=True, exposure_ev=0.5, contrast=0.3)
 
-    before_jpg, after_jpg = compute_before_after(img, geom, recipe, icc_bytes=adobe_icc, is_bw=False)
+    before_jpg, after_jpg = compute_before_after(
+        img, geom, recipe, icc_bytes=adobe_icc, is_bw=False
+    )
     assert len(before_jpg) > 500
     assert len(after_jpg) > 500
     assert before_jpg != after_jpg
 
-    with Image.open(io.BytesIO(before_jpg)) as pb, Image.open(io.BytesIO(after_jpg)) as pa:
+    with (
+        Image.open(io.BytesIO(before_jpg)) as pb,
+        Image.open(io.BytesIO(after_jpg)) as pa,
+    ):
         assert pb.format == "JPEG"
         assert pa.format == "JPEG"
         assert pb.size == (200, 120)

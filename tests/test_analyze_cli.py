@@ -32,7 +32,9 @@ def _write_stress_folder(scans_dir: Path) -> None:
     # 2. Dark night frame (dark sky covering top 45% + left 30%)
     night = np.full((600, 900, 3), 1400, dtype=np.uint16)
     night[270:, 270:] = _make_textured_scene(330, 630, seed=2)
-    tifffile.imwrite(scans_dir / "02_night.tif", night, photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        scans_dir / "02_night.tif", night, photometric="rgb", metadata=None
+    )
 
     # 3. B&W frame with white scanner border
     bw = np.full((600, 900, 3), 63500, dtype=np.uint16)
@@ -47,16 +49,25 @@ def _write_stress_folder(scans_dir: Path) -> None:
     pos[340:, :] = [0.85, 0.82, 0.78]
     orange_base = np.array([0.85, 0.48, 0.20], dtype=np.float32)
     neg_lin = orange_base[None, None, :] * np.power(10.0, -1.25 * np.power(pos, 2.2))
-    neg_u16 = (np.clip(np.power(neg_lin, 1.0 / 2.2), 0.0, 1.0) * 65535.0).astype(np.uint16)
+    neg_u16 = (np.clip(np.power(neg_lin, 1.0 / 2.2), 0.0, 1.0) * 65535.0).astype(
+        np.uint16
+    )
     neg_canvas = np.full((600, 900, 3), 1000, dtype=np.uint16)
     neg_canvas[40:560, 50:850] = neg_u16
-    tifffile.imwrite(scans_dir / "04_uninverted_neg.tif", neg_canvas, photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        scans_dir / "04_uninverted_neg.tif",
+        neg_canvas,
+        photometric="rgb",
+        metadata=None,
+    )
 
     # 5. 4-frame flatbed strip
     strip = np.full((360, 2000, 3), 900, dtype=np.uint16)
     for idx, x0 in enumerate([55, 535, 1015, 1495]):
         strip[40:320, x0 : x0 + 420] = _make_textured_scene(280, 420, seed=20 + idx)
-    tifffile.imwrite(scans_dir / "05_flatbed_strip.tif", strip, photometric="rgb", metadata=None)
+    tifffile.imwrite(
+        scans_dir / "05_flatbed_strip.tif", strip, photometric="rgb", metadata=None
+    )
 
 
 def test_cli_analyze_geometry_and_test_render_stress_folder(tmp_path: Path) -> None:
@@ -65,17 +76,23 @@ def test_cli_analyze_geometry_and_test_render_stress_folder(tmp_path: Path) -> N
     _write_stress_folder(scans_dir)
     data_dir = tmp_path / "data"
 
-    scan_res = runner.invoke(app, ["scan", str(scans_dir), "--workers", "2", "--data-dir", str(data_dir)])
+    scan_res = runner.invoke(
+        app, ["scan", str(scans_dir), "--workers", "2", "--data-dir", str(data_dir)]
+    )
     assert scan_res.exit_code == 0, scan_res.output
     assert "Ingested     : 5" in scan_res.stdout
 
-    geom_res = runner.invoke(app, ["analyze-geometry", "--workers", "2", "--data-dir", str(data_dir)])
+    geom_res = runner.invoke(
+        app, ["analyze-geometry", "--workers", "2", "--data-dir", str(data_dir)]
+    )
     assert geom_res.exit_code == 0, geom_res.output
     assert "Analyzed       : 5 (skipped: 0, errors: 0)" in geom_res.stdout
     assert "Multi-frame    : 1 sources -> 8 total frames" in geom_res.stdout
 
     # Second run without --recompute skips all 5 already-analyzed sources
-    geom_res_2 = runner.invoke(app, ["analyze-geometry", "--workers", "1", "--data-dir", str(data_dir)])
+    geom_res_2 = runner.invoke(
+        app, ["analyze-geometry", "--workers", "1", "--data-dir", str(data_dir)]
+    )
     assert geom_res_2.exit_code == 0, geom_res_2.output
     assert "Analyzed       : 0 (skipped: 5, errors: 0)" in geom_res_2.stdout
 
@@ -135,7 +152,14 @@ def test_cli_analyze_geometry_and_test_render_stress_folder(tmp_path: Path) -> N
     out_dir = tmp_path / "render_out"
     render_res = runner.invoke(
         app,
-        ["test-render", str(neg_row["frame_id"]), "--out-dir", str(out_dir), "--data-dir", str(data_dir)],
+        [
+            "test-render",
+            str(neg_row["frame_id"]),
+            "--out-dir",
+            str(out_dir),
+            "--data-dir",
+            str(data_dir),
+        ],
     )
     assert render_res.exit_code == 0, render_res.output
     before_path = out_dir / "before.jpg"
@@ -152,7 +176,9 @@ def test_cli_analyze_geometry_and_test_render_stress_folder(tmp_path: Path) -> N
         assert not np.array_equal(before_arr, after_arr)
 
 
-def test_incremental_geometry_preserves_manual_virtual_frames_and_edits(tmp_path: Path) -> None:
+def test_incremental_geometry_preserves_manual_virtual_frames_and_edits(
+    tmp_path: Path,
+) -> None:
     """AUD-003: Incremental analyze-geometry must not wipe manual virtual frames or crop edits."""
     from scansieve.config import get_app_paths
     from scansieve.db.repository import CatalogRepository
@@ -178,8 +204,12 @@ def test_incremental_geometry_preserves_manual_virtual_frames_and_edits(tmp_path
     orig_frame_id = frames_a[0]["id"]
 
     # User edits crop on frame 0 and adds a manual virtual frame box
-    repo.update_frame(orig_frame_id, {"crop_x": 0.11, "crop_y": 0.12, "crop_w": 0.44, "crop_h": 0.45})
-    manual = repo.add_virtual_frame(src_a_id, crop_x=0.55, crop_y=0.55, crop_w=0.35, crop_h=0.35)
+    repo.update_frame(
+        orig_frame_id, {"crop_x": 0.11, "crop_y": 0.12, "crop_w": 0.44, "crop_h": 0.45}
+    )
+    manual = repo.add_virtual_frame(
+        src_a_id, crop_x=0.55, crop_y=0.55, crop_w=0.35, crop_h=0.35
+    )
     assert isinstance(manual["recipe"], dict) and "auto_levels" in manual["recipe"]
 
     # Add a new file B, scan, and run incremental analyze-geometry (recompute=False)
@@ -197,12 +227,17 @@ def test_incremental_geometry_preserves_manual_virtual_frames_and_edits(tmp_path
     assert abs(a_after[1]["crop_x"] - 0.55) < 1e-6
 
 
-def test_analyze_geometry_all_failed_marks_job_failed_with_error(tmp_path: Path, monkeypatch) -> None:
+def test_analyze_geometry_all_failed_marks_job_failed_with_error(
+    tmp_path: Path, monkeypatch
+) -> None:
     """AUD-011: 100%-failed geometry job must end in status='failed' with surfaced error details."""
     from scansieve.config import get_app_paths
     from scansieve.db.repository import CatalogRepository
     from scansieve.db.scanner import scan_root
-    from scansieve.imaging.analyze import _GeometryWorkerResult, analyze_catalog_geometry
+    from scansieve.imaging.analyze import (
+        _GeometryWorkerResult,
+        analyze_catalog_geometry,
+    )
 
     scans_dir = tmp_path / "scans"
     scans_dir.mkdir()
@@ -223,7 +258,9 @@ def test_analyze_geometry_all_failed_marks_job_failed_with_error(tmp_path: Path,
             error_message="SimulatedCorruptError: bad tile",
         )
 
-    monkeypatch.setattr("scansieve.imaging.analyze._analyze_source_worker", _fail_worker)
+    monkeypatch.setattr(
+        "scansieve.imaging.analyze._analyze_source_worker", _fail_worker
+    )
     summary = analyze_catalog_geometry(paths=paths, workers=1, recompute=False)
     assert summary.errors == 1
     repo = CatalogRepository(paths.db_path)
@@ -232,12 +269,17 @@ def test_analyze_geometry_all_failed_marks_job_failed_with_error(tmp_path: Path,
     assert "SimulatedCorruptError" in (job["message"] or "")
 
 
-def test_geometry_rejects_stale_writes_and_deleted_source_mid_flight(tmp_path: Path, monkeypatch) -> None:
+def test_geometry_rejects_stale_writes_and_deleted_source_mid_flight(
+    tmp_path: Path, monkeypatch
+) -> None:
     """AUD-024: Mid-flight manual edits, virtual frames, or deletions must not be clobbered."""
     from scansieve.config import get_app_paths
     from scansieve.db.repository import CatalogRepository
     from scansieve.db.scanner import scan_root
-    from scansieve.imaging.analyze import _analyze_source_worker, analyze_catalog_geometry
+    from scansieve.imaging.analyze import (
+        _analyze_source_worker,
+        analyze_catalog_geometry,
+    )
 
     scans_dir = tmp_path / "scans"
     scans_dir.mkdir()
@@ -266,17 +308,27 @@ def test_geometry_rejects_stale_writes_and_deleted_source_mid_flight(tmp_path: P
         if task.abs_path.name == "edit_me.tif":
             repo.update_frame(
                 edit_fid,
-                {"crop_x": 0.42, "crop_y": 0.12, "crop_w": 0.50, "crop_h": 0.50, "deskew_deg": 2.5},
+                {
+                    "crop_x": 0.42,
+                    "crop_y": 0.12,
+                    "crop_w": 0.50,
+                    "crop_h": 0.50,
+                    "deskew_deg": 2.5,
+                },
             )
         elif task.abs_path.name == "add_vf.tif":
-            vf = repo.add_virtual_frame(add_sf_id, crop_x=0.5, crop_y=0.0, crop_w=0.5, crop_h=1.0)
+            vf = repo.add_virtual_frame(
+                add_sf_id, crop_x=0.5, crop_y=0.0, crop_w=0.5, crop_h=1.0
+            )
             created_vf_id.append(int(vf["id"]))
         elif task.abs_path.name == "delete_me.tif":
             with repo.connection() as conn:
                 conn.execute("DELETE FROM source_files WHERE id = ?", (del_sf_id,))
         return res
 
-    monkeypatch.setattr("scansieve.imaging.analyze._analyze_source_worker", _racing_worker)
+    monkeypatch.setattr(
+        "scansieve.imaging.analyze._analyze_source_worker", _racing_worker
+    )
     summary = analyze_catalog_geometry(paths=paths, workers=1, recompute=False)
     assert summary.errors == 0
     assert summary.analyzed == 0
@@ -288,5 +340,3 @@ def test_geometry_rejects_stale_writes_and_deleted_source_mid_flight(tmp_path: P
     assert abs(edited["crop_x"] - 0.42) < 1e-6
     assert abs(edited["deskew_deg"] - 2.5) < 1e-6
     assert created_vf_id and repo.get_frame_detail(created_vf_id[0]) is not None
-
-

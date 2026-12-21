@@ -31,6 +31,7 @@ def get_total_system_memory_bytes() -> int:
     """Return total physical RAM in bytes, or a conservative fallback if unavailable."""
     try:
         if os.name == "nt":
+
             class _MEMORYSTATUSEX(ctypes.Structure):
                 _fields_ = [
                     ("dwLength", ctypes.c_ulong),
@@ -48,7 +49,11 @@ def get_total_system_memory_bytes() -> int:
             stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
                 return int(stat.ullTotalPhys)
-        elif hasattr(os, "sysconf") and "SC_PHYS_PAGES" in os.sysconf_names and "SC_PAGE_SIZE" in os.sysconf_names:
+        elif (
+            hasattr(os, "sysconf")
+            and "SC_PHYS_PAGES" in os.sysconf_names
+            and "SC_PAGE_SIZE" in os.sysconf_names
+        ):
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")
             if pages > 0 and page_size > 0:
@@ -104,7 +109,11 @@ def cap_workers_for_memory(
 ) -> int:
     """Clamp worker count to fit within the configured memory budget (always >= 1)."""
     req = max(1, int(requested_workers))
-    budget = get_worker_memory_budget_bytes() if budget_bytes is None else max(_MIN_TASK_MEM_BYTES, int(budget_bytes))
+    budget = (
+        get_worker_memory_budget_bytes()
+        if budget_bytes is None
+        else max(_MIN_TASK_MEM_BYTES, int(budget_bytes))
+    )
     est = max(_MIN_TASK_MEM_BYTES, int(per_task_bytes))
     return max(1, min(req, budget // est))
 
@@ -172,7 +181,7 @@ def get_app_paths(data_dir: Path | str | None = None) -> AppPaths:
     """Resolve portable data directory, honoring SCANSIEVE_DATA_DIR if set."""
     if data_dir is not None:
         base = Path(data_dir).expanduser()
-    elif (env_dir := os.environ.get("SCANSIEVE_DATA_DIR", "").strip()):
+    elif env_dir := os.environ.get("SCANSIEVE_DATA_DIR", "").strip():
         base = Path(env_dir).expanduser()
     elif getattr(sys, "frozen", False):
         base = Path(sys.executable).resolve().parent / "data"

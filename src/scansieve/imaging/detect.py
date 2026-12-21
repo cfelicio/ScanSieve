@@ -84,7 +84,9 @@ def detect_bw_state(crop_srgb_f32: np.ndarray) -> tuple[bool, float, float]:
     centered_chroma_p95 = float(np.percentile(np.hypot(centered_a, centered_b), 95))
 
     is_neutral_bw = chroma_p95 < 8.5 and chroma_median < 4.5
-    is_tinted_silver = centered_chroma_p95 < 4.5 and chroma_p95 < 15.0 and chroma_median < 11.0
+    is_tinted_silver = (
+        centered_chroma_p95 < 4.5 and chroma_p95 < 15.0 and chroma_median < 11.0
+    )
     return (is_neutral_bw or is_tinted_silver), chroma_median, chroma_p95
 
 
@@ -125,7 +127,9 @@ def detect_uninverted_negative(crop_srgb_f32: np.ndarray, *, is_bw: bool) -> boo
         # or brightest region is predominantly orange rather than neutral white highlights).
         lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
         bright_mask = lum >= float(np.percentile(lum, 85))
-        bright_rb_ratio = float(np.median(r[bright_mask]) / max(float(np.median(b[bright_mask])), 0.01))
+        bright_rb_ratio = float(
+            np.median(r[bright_mask]) / max(float(np.median(b[bright_mask])), 0.01)
+        )
         if orange_base and pervasive_mask and bright_rb_ratio > 1.6:
             return True
 
@@ -157,7 +161,9 @@ def detect_image_state(
     is_bw, chroma_med, chroma_p95 = detect_bw_state(crop_f32)
     is_uninverted_neg = detect_uninverted_negative(crop_f32, is_bw=is_bw)
 
-    reasons: tuple[str, ...] = (UNINVERTED_NEGATIVE_REASON,) if is_uninverted_neg else ()
+    reasons: tuple[str, ...] = (
+        (UNINVERTED_NEGATIVE_REASON,) if is_uninverted_neg else ()
+    )
     confidence = 0.92 if (is_bw or is_uninverted_neg) else 0.88
     return ImageStateResult(
         is_bw=is_bw,

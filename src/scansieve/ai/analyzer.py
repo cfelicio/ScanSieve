@@ -95,7 +95,9 @@ class VlmFrameResponse(BaseModel):
     rotation_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     has_date_stamp: bool = False
     raw_date_text: str | None = None
-    stamp_corner: Literal["bottom_right", "bottom_left", "top_right", "top_left"] | None = None
+    stamp_corner: (
+        Literal["bottom_right", "bottom_left", "top_right", "top_left"] | None
+    ) = None
     parsed_year: int | None = None
     parsed_month: int | None = None
     parsed_day: int | None = None
@@ -104,7 +106,9 @@ class VlmFrameResponse(BaseModel):
     is_blank_or_corrupt: bool = False
     notes: str | None = None
 
-    @field_validator("orientation_cue", "raw_date_text", "notes", "stamp_corner", mode="before")
+    @field_validator(
+        "orientation_cue", "raw_date_text", "notes", "stamp_corner", mode="before"
+    )
     @classmethod
     def _clean_optional_str(cls, val: Any) -> str | None:
         if val is None:
@@ -231,7 +235,9 @@ def rotate_image_cw(img: np.ndarray, rotation_deg: int) -> np.ndarray:
         return np.ascontiguousarray(np.rot90(img, k=2))
     if rot == 270:
         return np.ascontiguousarray(np.rot90(img, k=1))
-    raise ValueError(f"Unsupported rotation_deg {rotation_deg}; expected 0, 90, 180, or 270")
+    raise ValueError(
+        f"Unsupported rotation_deg {rotation_deg}; expected 0, 90, 180, or 270"
+    )
 
 
 _FRAME_JSON_SCHEMA: dict[str, Any] = {
@@ -322,7 +328,7 @@ _ORIENTATION_GRID_PROMPT = (
     "- Standing people have heads UP and feet DOWN.\n"
     "- Sky, clouds, ceilings, and tree tops are at the TOP of the panel; ground/water/floors at the BOTTOM.\n"
     "- Any signs, text, or buildings stand vertically upright rather than sideways or upside-down.\n"
-    "Choose upright_panel = \"A\", \"B\", \"C\", or \"D\" (or \"unclear\" only if totally abstract/top-down)."
+    'Choose upright_panel = "A", "B", "C", or "D" (or "unclear" only if totally abstract/top-down).'
 )
 
 _SYSTEM_PROMPT = (
@@ -332,17 +338,17 @@ _SYSTEM_PROMPT = (
     "- In orientation_cue, briefly state what upright cues you see in the RAW image as shown (sky, ground/water, "
     "standing people's heads/feet, trees, buildings, readable text) and which edge of the RAW image is UP.\n"
     "- Set scene_top_direction to the edge of the RAW image that the top of the real-world scene points toward:\n"
-    "  * \"up\"    -> Already upright (top of heads/sky is at the top edge, 12 o'clock). rotation_deg = 0.\n"
-    "  * \"left\"  -> Sideways with heads/sky pointing toward the LEFT edge (9 o'clock). rotation_deg = 90.\n"
-    "  * \"down\"  -> Upside-down with heads/sky pointing toward the BOTTOM edge (6 o'clock). rotation_deg = 180.\n"
-    "  * \"right\" -> Sideways with heads/sky pointing toward the RIGHT edge (3 o'clock). rotation_deg = 270.\n"
-    "  * \"unclear\" -> Abstract/top-down shot with no clear gravity direction (set low rotation_confidence < 0.6).\n\n"
+    '  * "up"    -> Already upright (top of heads/sky is at the top edge, 12 o\'clock). rotation_deg = 0.\n'
+    '  * "left"  -> Sideways with heads/sky pointing toward the LEFT edge (9 o\'clock). rotation_deg = 90.\n'
+    '  * "down"  -> Upside-down with heads/sky pointing toward the BOTTOM edge (6 o\'clock). rotation_deg = 180.\n'
+    '  * "right" -> Sideways with heads/sky pointing toward the RIGHT edge (3 o\'clock). rotation_deg = 270.\n'
+    '  * "unclear" -> Abstract/top-down shot with no clear gravity direction (set low rotation_confidence < 0.6).\n\n'
     "STEP 2 - QUARTZ CAMERA DATE STAMP OCR:\n"
     "- Carefully inspect ALL FOUR corners of the photo for an imprinted camera date stamp "
     "(typically orange/red/yellow 7-segment LED digits, or small white/amber dot-matrix characters like "
-    "\"'98 07 14\", \"'01 7 8\", \"99 12 31\", \"07 14 '98\").\n"
+    '"\'98 07 14", "\'01 7 8", "99 12 31", "07 14 \'98").\n'
     "- Many 1990s/2000s quartz backs print a leading apostrophe before the 2-digit year and use SPACES "
-    "instead of leading zeros for single-digit months/days (e.g. \"'01  7  8\" = 2001-07-08, NOT \"10:78\" or \"10/78\"). "
+    'instead of leading zeros for single-digit months/days (e.g. "\'01  7  8" = 2001-07-08, NOT "10:78" or "10/78"). '
     "Always preserve all 3 separate numeric fields in raw_date_text.\n"
     "- Note: on sideways/upside-down scans, the date stamp will also be rotated until made upright. Always report "
     "stamp_corner relative to the UPRIGHT photo (usually bottom_right, occasionally bottom_left/top_right/top_left).\n"
@@ -355,8 +361,8 @@ _SYSTEM_PROMPT = (
 _CORNER_SYSTEM_PROMPT = (
     "You are reading a zoomed-in corner of an upright digitized film scan to verify an imprinted quartz camera date stamp "
     "(typically orange/red/yellow 7-segment LED digits). Return ONLY valid JSON.\n"
-    "- Transcribe exact digits into raw_date_text as 3 separate numbers (e.g. \"'98 07 14\", \"'01 7 8\", or \"07 14 '98\").\n"
-    "- Note that single-digit months/days are often space-padded without leading zeros (e.g. \"'01  7  8\" = 2001-07-08, "
+    '- Transcribe exact digits into raw_date_text as 3 separate numbers (e.g. "\'98 07 14", "\'01 7 8", or "07 14 \'98").\n'
+    '- Note that single-digit months/days are often space-padded without leading zeros (e.g. "\'01  7  8" = 2001-07-08, '
     "with the leading apostrophe marking the 2-digit year; do not misread it as a time or 2-part number).\n"
     "- Expand 2-digit years (>=70 -> 19xx, <70 -> 20xx).\n"
     "- Set date_ambiguous=true if month and day (or year) order is uncertain."
@@ -364,15 +370,15 @@ _CORNER_SYSTEM_PROMPT = (
 
 _DATE_FORMAT_HINTS: dict[str, str] = {
     "YY_MM_DD": (
-        "User-configured quartz date order: YY MM DD (Year Month Day, e.g. \"'01 7 8\" = 2001-07-08). "
+        'User-configured quartz date order: YY MM DD (Year Month Day, e.g. "\'01 7 8" = 2001-07-08). '
         "Keep all 3 numeric fields separate in raw_date_text."
     ),
     "MM_DD_YY": (
-        "User-configured quartz date order: MM DD YY (Month Day Year, e.g. \"7 8 '01\" = 2001-07-08). "
+        'User-configured quartz date order: MM DD YY (Month Day Year, e.g. "7 8 \'01" = 2001-07-08). '
         "Keep all 3 numeric fields separate in raw_date_text."
     ),
     "DD_MM_YY": (
-        "User-configured quartz date order: DD MM YY (Day Month Year, e.g. \"8 7 '01\" = 2001-07-08). "
+        'User-configured quartz date order: DD MM YY (Day Month Year, e.g. "8 7 \'01" = 2001-07-08). '
         "Keep all 3 numeric fields separate in raw_date_text."
     ),
 }
@@ -396,7 +402,9 @@ def _load_frame_working_srgb(
         preview_rel = row["preview_rel_path"]
         preview_abs = (paths.data_dir / str(preview_rel)) if preview_rel else None
         if preview_abs is None or not preview_abs.is_file():
-            raise FileNotFoundError(f"No accessible proxy, source, or preview for frame {row['id']}")
+            raise FileNotFoundError(
+                f"No accessible proxy, source, or preview for frame {row['id']}"
+            )
         with Image.open(preview_abs) as im:
             src_arr = np.asarray(im.convert("RGB"), dtype=np.uint8)
         used_srgb_preview = True
@@ -439,7 +447,9 @@ def _load_frame_working_srgb(
     return to_srgb_uint8(cropped_f32, icc_bytes)
 
 
-def _encode_pil_jpeg_b64(pil_img: Image.Image, *, max_edge: int | None = None, quality: int = 88) -> str:
+def _encode_pil_jpeg_b64(
+    pil_img: Image.Image, *, max_edge: int | None = None, quality: int = 88
+) -> str:
     img = pil_img
     if max_edge is not None and max(img.size) > max_edge:
         scale = max_edge / float(max(img.size))
@@ -496,7 +506,9 @@ def remap_corner_cw(corner: str, delta_cw_deg: int) -> str:
     return _CORNERS_CW[(idx + steps) % 4]
 
 
-def build_orientation_grid_image(pil_base: Image.Image, *, cell_size: int = 520) -> Image.Image:
+def build_orientation_grid_image(
+    pil_base: Image.Image, *, cell_size: int = 520
+) -> Image.Image:
     """Build a 2x2 comparison grid of 0, 90 CW, 180, and 270 CW views labeled A, B, C, D."""
     arr = np.asarray(pil_base, dtype=np.uint8)
     header_h = 36
@@ -528,10 +540,19 @@ def build_orientation_grid_image(pil_base: Image.Image, *, cell_size: int = 520)
             [cx0 + 1, cy0 + 1, cx0 + cell_size - 2, cy0 + header_h],
             fill=(40, 56, 78),
         )
-        draw.text((cx0 + cell_size // 2, cy0 + header_h // 2), label, fill=(255, 255, 255), font=font, anchor="mm")
+        draw.text(
+            (cx0 + cell_size // 2, cy0 + header_h // 2),
+            label,
+            fill=(255, 255, 255),
+            font=font,
+            anchor="mm",
+        )
 
         rotated = Image.fromarray(rotate_image_cw(arr, rot_deg), mode="RGB")
-        scale = min((cell_size - 8) / max(1, rotated.width), (cell_size - 8) / max(1, rotated.height))
+        scale = min(
+            (cell_size - 8) / max(1, rotated.width),
+            (cell_size - 8) / max(1, rotated.height),
+        )
         rw = max(1, int(round(rotated.width * scale)))
         rh = max(1, int(round(rotated.height * scale)))
         resized = rotated.resize((rw, rh), Image.Resampling.LANCZOS)
@@ -580,7 +601,9 @@ def _url_origin(url: str) -> tuple[str, str, int] | None:
     return (scheme, host, port)
 
 
-def _redact_error_text(text: str, secret: str | None = None, *, max_len: int = 400) -> str:
+def _redact_error_text(
+    text: str, secret: str | None = None, *, max_len: int = 400
+) -> str:
     """Redact credentials/tokens and bound upstream error text before logging or persistence."""
     cleaned = text
     if secret:
@@ -615,9 +638,15 @@ class _SafeVlmRedirectHandler(urllib.request.HTTPRedirectHandler):
         if src_origin is not None and dst_origin is not None:
             if src_origin[0] == "https" and dst_origin[0] == "http":
                 raise urllib.error.HTTPError(
-                    validated_new, code, "Blocked HTTPS-to-HTTP redirect downgrade", headers, fp
+                    validated_new,
+                    code,
+                    "Blocked HTTPS-to-HTTP redirect downgrade",
+                    headers,
+                    fp,
                 )
-        redirected = super().redirect_request(req, fp, code, msg, headers, validated_new)
+        redirected = super().redirect_request(
+            req, fp, code, msg, headers, validated_new
+        )
         if redirected is not None and src_origin != dst_origin:
             for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
                 for key in list(hdr_map.keys()):
@@ -683,7 +712,9 @@ def _post_chat_completion(
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            guard = supervisor.track_request() if supervisor is not None else nullcontext()
+            guard = (
+                supervisor.track_request() if supervisor is not None else nullcontext()
+            )
             with guard:
                 with _VLM_OPENER.open(req, timeout=endpoint.timeout_s) as resp:
                     raw_bytes = resp.read(MAX_VLM_RESPONSE_BYTES + 1)
@@ -695,7 +726,9 @@ def _post_chat_completion(
             content = resp_data["choices"][0]["message"]["content"]
             if isinstance(content, list):
                 content = "".join(
-                    str(part.get("text", "")) for part in content if isinstance(part, dict)
+                    str(part.get("text", ""))
+                    for part in content
+                    if isinstance(part, dict)
                 )
             parsed = json.loads(_strip_json_fences(str(content)))
             if not isinstance(parsed, dict):
@@ -703,14 +736,18 @@ def _post_chat_completion(
             return parsed
         except urllib.error.HTTPError as http_err:
             try:
-                err_raw = http_err.read(_MAX_VLM_ERROR_BYTES).decode("utf-8", errors="replace")
+                err_raw = http_err.read(_MAX_VLM_ERROR_BYTES).decode(
+                    "utf-8", errors="replace"
+                )
             finally:
                 http_err.close()
             err_body = _redact_error_text(err_raw, endpoint.api_key)
             if http_err.code == 400 and idx == 0:
                 last_err = RuntimeError(f"HTTP 400: {err_body}")
                 continue
-            raise RuntimeError(f"VLM endpoint HTTP {http_err.code}: {err_body}") from http_err
+            raise RuntimeError(
+                f"VLM endpoint HTTP {http_err.code}: {err_body}"
+            ) from http_err
         except urllib.error.URLError as exc:
             safe_msg = _redact_error_text(str(exc), endpoint.api_key)
             raise RuntimeError(f"VLM endpoint unreachable: {safe_msg}") from exc
@@ -749,7 +786,9 @@ def expand_two_digit_year(year_val: int) -> int | None:
     return None
 
 
-def is_valid_calendar_date(year: int | None, month: int | None, day: int | None) -> bool:
+def is_valid_calendar_date(
+    year: int | None, month: int | None, day: int | None
+) -> bool:
     """Return True if (year, month, day) represents a plausible valid calendar date."""
     if year is None or month is None or day is None:
         return False
@@ -849,7 +888,9 @@ def _resolve_single_frame_date(
 
         # Multiple valid interpretations exist (e.g. 07 04 '98, or '98 07 04 flagged ambiguous)
         # Prefer VLM's parsed date as tentative ISO if valid, else first candidate, while marking ambiguous=True
-        norm_parsed_y = expand_two_digit_year(parsed_year) if parsed_year is not None else None
+        norm_parsed_y = (
+            expand_two_digit_year(parsed_year) if parsed_year is not None else None
+        )
         if is_valid_calendar_date(norm_parsed_y, parsed_month, parsed_day):
             tentative = dt.date(int(norm_parsed_y), int(parsed_month), int(parsed_day))  # type: ignore[arg-type]
             for fmt, cand in candidates.items():
@@ -972,7 +1013,9 @@ def analyze_single_frame(
     if _should_run_corner_zoom(pass1, corner_zoom=corner_zoom):
         used_zoom = True
         raw_corner = pass1.stamp_corner or "bottom_right"
-        corner = remap_corner_cw(raw_corner, (final_rot - int(pass1.rotation_deg)) % 360)
+        corner = remap_corner_cw(
+            raw_corner, (final_rot - int(pass1.rotation_deg)) % 360
+        )
         pil_corner = crop_corner_for_zoom(
             pil_base,
             rotation_deg=final_rot,
@@ -1000,10 +1043,16 @@ def analyze_single_frame(
             if pass2.raw_date_text is not None:
                 raw_date = pass2.raw_date_text
             parsed_y = pass2.parsed_year if pass2.parsed_year is not None else parsed_y
-            parsed_m = pass2.parsed_month if pass2.parsed_month is not None else parsed_m
+            parsed_m = (
+                pass2.parsed_month if pass2.parsed_month is not None else parsed_m
+            )
             parsed_d = pass2.parsed_day if pass2.parsed_day is not None else parsed_d
             model_ambig = pass2.date_ambiguous
-            date_conf = max(date_conf, pass2.date_confidence) if pass2.date_confidence > 0 else pass2.date_confidence
+            date_conf = (
+                max(date_conf, pass2.date_confidence)
+                if pass2.date_confidence > 0
+                else pass2.date_confidence
+            )
         else:
             raw_date = None
             parsed_y = parsed_m = parsed_d = None
@@ -1020,7 +1069,11 @@ def analyze_single_frame(
         preferred_format=date_format,
     )
 
-    date_source = "vlm" if (has_stamp and (date_iso is not None or raw_date is not None)) else "none"
+    date_source = (
+        "vlm"
+        if (has_stamp and (date_iso is not None or raw_date is not None))
+        else "none"
+    )
 
     # Merge review reasons without clobbering Phase 2 geometry/state flags
     try:
@@ -1034,7 +1087,9 @@ def analyze_single_frame(
     vlm_reasons: list[str] = []
     if rot_conf < confidence_threshold or rot_uncertain:
         vlm_reasons.append(REVIEW_REASON_LOW_ROTATION)
-    if date_ambig or (has_stamp and (date_iso is None or date_conf < confidence_threshold)):
+    if date_ambig or (
+        has_stamp and (date_iso is None or date_conf < confidence_threshold)
+    ):
         vlm_reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
     if pass1.is_blank_or_corrupt:
         vlm_reasons.append(REVIEW_REASON_BLANK_CORRUPT)
@@ -1092,7 +1147,11 @@ def disambiguate_roll_dates(
             primary = [k for k in cands if k != "YY_DD_MM"]
             if len(cands) == 1:
                 format_votes[next(iter(cands))] += 1
-            elif len(primary) == 1 and "YY_MM_DD" in cands and not bool(row["date_ambiguous"]):
+            elif (
+                len(primary) == 1
+                and "YY_MM_DD" in cands
+                and not bool(row["date_ambiguous"])
+            ):
                 format_votes["YY_MM_DD"] += 1
 
         dominant_fmt: str | None = None
@@ -1114,22 +1173,39 @@ def disambiguate_roll_dates(
             cur_ambig = bool(row["date_ambiguous"])
             cur_conf = float(row["date_confidence"])
 
-            if cur_source != "manual" and cur_ambig and raw_text and dominant_fmt is not None:
+            if (
+                cur_source != "manual"
+                and cur_ambig
+                and raw_text
+                and dominant_fmt is not None
+            ):
                 cands = infer_date_candidates(raw_text)
                 if dominant_fmt in cands:
                     resolved_dt = cands[dominant_fmt]
                     effective_dates[fid] = resolved_dt
                     try:
-                        reasons = [str(r) for r in json.loads(row["review_reasons_json"] or "[]")]
+                        reasons = [
+                            str(r)
+                            for r in json.loads(row["review_reasons_json"] or "[]")
+                        ]
                     except (TypeError, json.JSONDecodeError):
                         reasons = []
                     # Only clear ambiguous_date when OCR confidence meets the configured threshold
-                    new_reasons = [r for r in reasons if r != REVIEW_REASON_AMBIGUOUS_DATE]
-                    if cur_conf < confidence_threshold and REVIEW_REASON_AMBIGUOUS_DATE not in new_reasons:
+                    new_reasons = [
+                        r for r in reasons if r != REVIEW_REASON_AMBIGUOUS_DATE
+                    ]
+                    if (
+                        cur_conf < confidence_threshold
+                        and REVIEW_REASON_AMBIGUOUS_DATE not in new_reasons
+                    ):
                         new_reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
                     note_suffix = f"Resolved {dominant_fmt} from roll"
                     existing_note = row["vlm_notes"]
-                    new_note = f"{existing_note}; {note_suffix}" if existing_note else note_suffix
+                    new_note = (
+                        f"{existing_note}; {note_suffix}"
+                        if existing_note
+                        else note_suffix
+                    )
                     pending_updates[fid] = {
                         "date_iso": resolved_dt.isoformat(),
                         "date_source": "roll_propagated",
@@ -1187,7 +1263,10 @@ def disambiguate_roll_dates(
                     resolved_count = max(0, resolved_count - 1)
                 else:
                     try:
-                        reasons = [str(r) for r in json.loads(row["review_reasons_json"] or "[]")]
+                        reasons = [
+                            str(r)
+                            for r in json.loads(row["review_reasons_json"] or "[]")
+                        ]
                     except (TypeError, json.JSONDecodeError):
                         reasons = []
                     if REVIEW_REASON_AMBIGUOUS_DATE not in reasons:
@@ -1231,9 +1310,14 @@ def _resolve_endpoint_for_run(
     if endpoint_url:
         override_url = validate_http_url(endpoint_url.strip())
         configured_origin = (
-            _url_origin(settings.external_base_url) if settings.external_base_url.strip() else None
+            _url_origin(settings.external_base_url)
+            if settings.external_base_url.strip()
+            else None
         )
-        same_origin = configured_origin is not None and _url_origin(override_url) == configured_origin
+        same_origin = (
+            configured_origin is not None
+            and _url_origin(override_url) == configured_origin
+        )
         return (
             VisionEndpointConfig(
                 base_url=override_url,
@@ -1246,7 +1330,9 @@ def _resolve_endpoint_for_run(
 
     if settings.mode == "external":
         if not settings.external_base_url.strip():
-            raise ValueError("External AI endpoint mode is enabled, but external_base_url is empty.")
+            raise ValueError(
+                "External AI endpoint mode is enabled, but external_base_url is empty."
+            )
         return (
             VisionEndpointConfig(
                 base_url=settings.external_base_url.strip(),
@@ -1330,10 +1416,14 @@ def analyze_catalog_vlm(
         raise RuntimeError("AI analysis is disabled in settings (--no-ai mode).")
 
     eff_threshold = (
-        float(confidence_threshold) if confidence_threshold is not None else settings.confidence_threshold
+        float(confidence_threshold)
+        if confidence_threshold is not None
+        else settings.confidence_threshold
     )
     eff_corner_zoom = settings.corner_zoom if corner_zoom is None else bool(corner_zoom)
-    eff_date_format = str(date_format if date_format is not None else settings.date_format)
+    eff_date_format = str(
+        date_format if date_format is not None else settings.date_format
+    )
 
     rows = repo.list_frames_for_vlm(reanalyze=reanalyze)
     total = len(rows)
@@ -1451,7 +1541,10 @@ def analyze_catalog_vlm(
                         **upd,
                     )
                     if not applied:
-                        logger.info("Skipped stale VLM write for %s (frame modified mid-job)", rel_path)
+                        logger.info(
+                            "Skipped stale VLM write for %s (frame modified mid-job)",
+                            rel_path,
+                        )
                         continue
                     invalidate_thumbnail(app_paths, fid)
                     _append_ai_log(
@@ -1490,7 +1583,9 @@ def analyze_catalog_vlm(
 
                 avg_s = (time.monotonic() - infer_t0) / idx
                 eta_s = avg_s * (total - idx)
-                eta_suffix = f", ETA ~{_format_duration_short(eta_s)}" if idx < total else ""
+                eta_suffix = (
+                    f", ETA ~{_format_duration_short(eta_s)}" if idx < total else ""
+                )
                 repo.update_job(
                     job_id,
                     completed_items=idx,
@@ -1532,7 +1627,11 @@ def analyze_catalog_vlm(
             )
         else:
             # Re-count needs_review & dated across touched frames after roll disambiguation
-            job_status = "failed" if (total > 0 and analyzed == 0 and errors > 0) else "completed"
+            job_status = (
+                "failed"
+                if (total > 0 and analyzed == 0 and errors > 0)
+                else "completed"
+            )
             err_suffix = f", {errors} error(s)" if errors > 0 else ""
             if error_samples:
                 err_suffix += f": {error_samples[0]}"

@@ -55,7 +55,9 @@ def test_single_frame_white_scanner_border_crop() -> None:
     h, w = 600, 900
     canvas = np.full((h, w, 3), 63500, dtype=np.uint16)  # ~0.97 white scanner border
     bx, by = 54, 36  # 6% border
-    canvas[by : h - by, bx : w - bx] = _make_textured_scene(h - 2 * by, w - 2 * bx, seed=7)
+    canvas[by : h - by, bx : w - bx] = _make_textured_scene(
+        h - 2 * by, w - 2 * bx, seed=7
+    )
 
     geom = detect_single_frame_crop(canvas)
     assert geom.needs_review is False
@@ -153,7 +155,9 @@ def test_multiframe_2x2_grid_reading_order() -> None:
     sheet = np.full((h, w, 3), 1000, dtype=np.uint16)
     positions = [(60, 50), (640, 50), (60, 430), (640, 430)]  # TL, TR, BL, BR
     for idx, (x0, y0) in enumerate(positions):
-        sheet[y0 : y0 + 320, x0 : x0 + 500] = _make_textured_scene(320, 500, seed=50 + idx)
+        sheet[y0 : y0 + 320, x0 : x0 + 500] = _make_textured_scene(
+            320, 500, seed=50 + idx
+        )
 
     res = detect_multiframe_layout(sheet)
     assert res.is_multiframe is True
@@ -186,7 +190,11 @@ def test_uninverted_negative_dark_sky_not_overcropped() -> None:
     frame = _make_textured_scene(h, w, seed=77).astype(np.float32) / 65535.0
     # Dense negative sky across top 16% (smooth dark gradient ~0.03..0.06 with film grain)
     yy = np.linspace(0.032, 0.065, int(h * 0.16), dtype=np.float32)[:, None, None]
-    sky = np.clip(yy + rng.normal(0.0, 0.012, size=(int(h * 0.16), w, 3)).astype(np.float32), 0.01, 0.12)
+    sky = np.clip(
+        yy + rng.normal(0.0, 0.012, size=(int(h * 0.16), w, 3)).astype(np.float32),
+        0.01,
+        0.12,
+    )
     frame[: int(h * 0.16), :, :] = sky
     raw_u16 = (np.clip(frame, 0.0, 1.0) * 65535.0).astype(np.uint16)
 
@@ -200,7 +208,9 @@ def test_dark_frame_bright_scanner_lip_sliver_cropped() -> None:
     h, w = 600, 900
     canvas = np.full((h, w, 3), 1000, dtype=np.uint16)  # ~0.015 dark holder rebate
     # Inner dark/shadow scene (~0.10..0.18 luminance)
-    inner = np.clip(_make_textured_scene(570, 860, seed=55).astype(np.float32) * 0.22, 5000, 22000).astype(np.uint16)
+    inner = np.clip(
+        _make_textured_scene(570, 860, seed=55).astype(np.float32) * 0.22, 5000, 22000
+    ).astype(np.uint16)
     canvas[15:585, 20:880] = inner
     # 3-px bright scanner-lip diffraction hairline right on left edge (x=20..22)
     canvas[15:585, 20:23] = 52000
@@ -227,7 +237,9 @@ def test_tilted_white_paper_edge_over_gray_flatbed_strip_cropped_and_deskewed() 
     rng = np.random.default_rng(101)
     # Dark interior scene with mid-tone subject in the center
     canvas = rng.integers(3200, 7500, size=(h, w, 3), dtype=np.uint16)
-    canvas[80:430, 220:540, :] = rng.integers(18000, 38000, size=(350, 320, 3), dtype=np.uint16)
+    canvas[80:430, 220:540, :] = rng.integers(
+        18000, 38000, size=(350, 320, 3), dtype=np.uint16
+    )
 
     # Medium-gray flatbed strip along the bottom (rows 488..520)
     canvas[488:, :, :] = 29000
@@ -298,5 +310,3 @@ def test_force_split_halves_handles_tiny_images() -> None:
     frames = _force_split_halves(tiny, inset_pct=0.013, max_deskew_deg=5.0)
     assert len(frames) == 2
     assert all(0.0 <= f.crop_x < 1.0 and f.crop_w > 0.0 for f in frames)
-
-

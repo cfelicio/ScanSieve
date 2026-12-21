@@ -181,11 +181,15 @@ def _iter_planes(
     if subpages:
         for idx, subpage in enumerate(subpages):
             if isinstance(subpage, tifffile.TiffPage):
-                planes.extend(_iter_planes(subpage, root_index, (*subifd_path, idx), visited))
+                planes.extend(
+                    _iter_planes(subpage, root_index, (*subifd_path, idx), visited)
+                )
     return planes
 
 
-def _select_best_plane(tif: tifffile.TiffFile) -> tuple[_CandidatePlane, list[_CandidatePlane]]:
+def _select_best_plane(
+    tif: tifffile.TiffFile,
+) -> tuple[_CandidatePlane, list[_CandidatePlane]]:
     all_planes: list[_CandidatePlane] = []
     for root_idx, root_page in enumerate(tif.pages):
         if isinstance(root_page, tifffile.TiffPage):
@@ -201,14 +205,20 @@ def _select_best_plane(tif: tifffile.TiffFile) -> tuple[_CandidatePlane, list[_C
     return best, all_planes
 
 
-def _detect_ir_channel(best: _CandidatePlane, all_planes: list[_CandidatePlane]) -> bool:
+def _detect_ir_channel(
+    best: _CandidatePlane, all_planes: list[_CandidatePlane]
+) -> bool:
     photometric = _safe_int(_get_tag_value(best.page, "PhotometricInterpretation"))
     if best.channels == 4 and photometric != 5:  # 5 = CMYK (SEPARATED), not RGBI
         return True
     for plane in all_planes:
         if plane is best:
             continue
-        if plane.width == best.width and plane.height == best.height and plane.channels == 1:
+        if (
+            plane.width == best.width
+            and plane.height == best.height
+            and plane.channels == 1
+        ):
             page_name = _clean_tag_str(_get_tag_value(plane.page, "PageName")) or ""
             if "ir" in page_name.lower() or "infrared" in page_name.lower():
                 return True
@@ -225,12 +235,22 @@ def _format_ifd_label(root_index: int, subifd_path: tuple[int, ...]) -> str:
     return f"Page {root_index} -> {sub}"
 
 
-def _extract_meta(path: Path, tif: tifffile.TiffFile, inspect_ms: float, load_ms: float = 0.0) -> tuple[_CandidatePlane, ImageMeta]:
+def _extract_meta(
+    path: Path, tif: tifffile.TiffFile, inspect_ms: float, load_ms: float = 0.0
+) -> tuple[_CandidatePlane, ImageMeta]:
     best, all_planes = _select_best_plane(tif)
-    branch_root = tif.pages[best.root_index] if 0 <= best.root_index < len(tif.pages) else best.page
+    branch_root = (
+        tif.pages[best.root_index]
+        if 0 <= best.root_index < len(tif.pages)
+        else best.page
+    )
     if not isinstance(branch_root, tifffile.TiffPage):
         branch_root = best.page
-    file_root = tif.pages[0] if len(tif.pages) > 0 and isinstance(tif.pages[0], tifffile.TiffPage) else branch_root
+    file_root = (
+        tif.pages[0]
+        if len(tif.pages) > 0 and isinstance(tif.pages[0], tifffile.TiffPage)
+        else branch_root
+    )
     sel_page = best.page
 
     def _inherit(tag_key: str | int) -> Any:
@@ -300,7 +320,9 @@ def _extract_meta(path: Path, tif: tifffile.TiffFile, inspect_ms: float, load_ms
 def _validate_supported_path(path: Path | str) -> Path:
     resolved = Path(path)
     if resolved.suffix.lower() not in SUPPORTED_EXTENSIONS:
-        raise ValueError(f"Unsupported scan extension: {resolved.suffix!r} (expected .nef, .tif, .tiff)")
+        raise ValueError(
+            f"Unsupported scan extension: {resolved.suffix!r} (expected .nef, .tif, .tiff)"
+        )
     if not resolved.is_file():
         raise FileNotFoundError(f"Scan file not found: {resolved}")
     return resolved
@@ -316,20 +338,30 @@ def inspect_file(path: Path | str) -> ImageMeta:
         return meta
 
 
-def _normalize_pixel_array(arr: np.ndarray, page: tifffile.TiffPage, meta: ImageMeta) -> np.ndarray:
+def _normalize_pixel_array(
+    arr: np.ndarray, page: tifffile.TiffPage, meta: ImageMeta
+) -> np.ndarray:
     """Normalize layout to (H, W, 3) or (H, W) and preserve native 16-bit/8-bit depth."""
     photometric = _safe_int(_get_tag_value(page, "PhotometricInterpretation"))
     if photometric == 5:
-        raise ValueError("Unsupported TIFF photometric interpretation: CMYK (SEPARATED)")
+        raise ValueError(
+            "Unsupported TIFF photometric interpretation: CMYK (SEPARATED)"
+        )
 
     if np.issubdtype(arr.dtype, np.floating):
-        raise ValueError(f"Unsupported floating-point TIFF dtype: {arr.dtype} (expected uint8 or uint16)")
+        raise ValueError(
+            f"Unsupported floating-point TIFF dtype: {arr.dtype} (expected uint8 or uint16)"
+        )
     if np.issubdtype(arr.dtype, np.signedinteger):
-        raise ValueError(f"Unsupported signed integer TIFF dtype: {arr.dtype} (expected uint8 or uint16)")
+        raise ValueError(
+            f"Unsupported signed integer TIFF dtype: {arr.dtype} (expected uint8 or uint16)"
+        )
     if arr.dtype == np.bool_:
         arr = arr.astype(np.uint8) * 255
     elif not (arr.dtype.kind == "u" and arr.dtype.itemsize in (1, 2)):
-        raise ValueError(f"Unsupported TIFF pixel dtype: {arr.dtype} (expected uint8 or uint16)")
+        raise ValueError(
+            f"Unsupported TIFF pixel dtype: {arr.dtype} (expected uint8 or uint16)"
+        )
 
     # Convert planar (C, H, W) to chunky (H, W, C) when PlanarConfiguration == 2.
     planar = _safe_int(_get_tag_value(page, "PlanarConfiguration"))
@@ -345,7 +377,9 @@ def _normalize_pixel_array(arr: np.ndarray, page: tifffile.TiffPage, meta: Image
         arr = np.moveaxis(arr, 0, -1)
 
     if arr.ndim == 3 and arr.shape[2] == 2:
-        raise ValueError("Unsupported 2-channel TIFF (gray+alpha / gray+IR is not yet supported)")
+        raise ValueError(
+            "Unsupported 2-channel TIFF (gray+alpha / gray+IR is not yet supported)"
+        )
 
     # Slice RGB cleanly when extra channels (e.g., 4th IR channel) are present.
     if arr.ndim == 3:

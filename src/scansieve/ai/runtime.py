@@ -64,14 +64,18 @@ def validate_http_url(url: str, *, allow_empty: bool = False) -> str:
             return ""
         raise ValueError("Endpoint URL must not be empty")
     if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in clean):
-        raise ValueError("Invalid endpoint URL: control characters and whitespace are not allowed")
+        raise ValueError(
+            "Invalid endpoint URL: control characters and whitespace are not allowed"
+        )
     parsed = urllib.parse.urlparse(clean)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         raise ValueError(
             f"Invalid endpoint URL {clean!r}: only http:// and https:// URLs with a hostname are allowed"
         )
     if parsed.username is not None or parsed.password is not None:
-        raise ValueError("Invalid endpoint URL: embedded credentials (user:pass@) are not allowed")
+        raise ValueError(
+            "Invalid endpoint URL: embedded credentials (user:pass@) are not allowed"
+        )
     return clean
 
 
@@ -146,7 +150,11 @@ def load_ai_settings(repo: CatalogRepository) -> AiRuntimeSettings:
     if raw is None:
         return AiRuntimeSettings()
     if not isinstance(raw, dict):
-        logger.warning("Corrupt %s setting (expected object, got %s); disabling AI", AI_SETTINGS_KEY, type(raw).__name__)
+        logger.warning(
+            "Corrupt %s setting (expected object, got %s); disabling AI",
+            AI_SETTINGS_KEY,
+            type(raw).__name__,
+        )
         return AiRuntimeSettings(mode="disabled")
     try:
         return AiRuntimeSettings.model_validate(raw)
@@ -155,11 +163,18 @@ def load_ai_settings(repo: CatalogRepository) -> AiRuntimeSettings:
         safe_mode: Literal["managed", "external", "disabled"] = (
             raw_mode if raw_mode in ("managed", "external", "disabled") else "disabled"
         )
-        logger.warning("Corrupt %s setting (%s); falling back with mode=%s", AI_SETTINGS_KEY, exc, safe_mode)
+        logger.warning(
+            "Corrupt %s setting (%s); falling back with mode=%s",
+            AI_SETTINGS_KEY,
+            exc,
+            safe_mode,
+        )
         return AiRuntimeSettings(mode=safe_mode)
 
 
-def save_ai_settings(repo: CatalogRepository, settings: AiRuntimeSettings) -> AiRuntimeSettings:
+def save_ai_settings(
+    repo: CatalogRepository, settings: AiRuntimeSettings
+) -> AiRuntimeSettings:
     """Validate and persist AI settings to SQLite."""
     repo.set_setting(AI_SETTINGS_KEY, settings.model_dump())
     return settings
@@ -226,7 +241,11 @@ def get_installed_runtime_info(
     installed_profiles = tuple(detect_installed_model_profiles(paths))
 
     bin_path = find_installed_binary(paths)
-    target_profile_id = profile_id or meta.get("model_profile") or (installed_profiles[0] if installed_profiles else "default")
+    target_profile_id = (
+        profile_id
+        or meta.get("model_profile")
+        or (installed_profiles[0] if installed_profiles else "default")
+    )
     try:
         profile = get_model_profile(str(target_profile_id))
         model_path = paths.runtime_models_dir / profile.model_file.filename
@@ -240,9 +259,15 @@ def get_installed_runtime_info(
         if model_ok:
             recorded_model_size = meta.get("model_size_bytes")
             recorded_mmproj_size = meta.get("mmproj_size_bytes")
-            if isinstance(recorded_model_size, int) and model_path.stat().st_size != recorded_model_size:
+            if (
+                isinstance(recorded_model_size, int)
+                and model_path.stat().st_size != recorded_model_size
+            ):
                 model_ok = False
-            if isinstance(recorded_mmproj_size, int) and mmproj_path.stat().st_size != recorded_mmproj_size:
+            if (
+                isinstance(recorded_mmproj_size, int)
+                and mmproj_path.stat().st_size != recorded_mmproj_size
+            ):
                 model_ok = False
     except ValueError:
         model_path = None
@@ -255,8 +280,12 @@ def get_installed_runtime_info(
         binary_installed=binary_ok,
         model_installed=model_ok,
         binary_path=str(bin_path) if binary_ok else None,
-        model_path=str(model_path) if (model_path is not None and model_path.is_file()) else None,
-        mmproj_path=str(mmproj_path) if (mmproj_path is not None and mmproj_path.is_file()) else None,
+        model_path=str(model_path)
+        if (model_path is not None and model_path.is_file())
+        else None,
+        mmproj_path=str(mmproj_path)
+        if (mmproj_path is not None and mmproj_path.is_file())
+        else None,
         release_tag=meta.get("release_tag"),
         backend=meta.get("backend"),
         model_profile=str(target_profile_id) if model_ok else meta.get("model_profile"),
@@ -283,7 +312,11 @@ def get_runtime_status(
         if bin_ok and on_disk_profiles:
             meta = _read_installed_manifest(paths)
             meta_profile = str(meta.get("model_profile") or "").strip().lower()
-            adopted_profile = meta_profile if meta_profile in on_disk_profiles else on_disk_profiles[0]
+            adopted_profile = (
+                meta_profile
+                if meta_profile in on_disk_profiles
+                else on_disk_profiles[0]
+            )
             meta_backend = str(meta.get("backend") or "auto").strip().lower()
             adopted_backend = meta_backend if meta_backend in VALID_BACKENDS else "auto"
             settings = AiRuntimeSettings(
@@ -373,7 +406,9 @@ def download_file_with_resume(
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not force and dest_path.is_file():
-        if _verify_file_integrity(dest_path, expected_sha256=expected_sha256, expected_size=expected_size):
+        if _verify_file_integrity(
+            dest_path, expected_sha256=expected_sha256, expected_size=expected_size
+        ):
             total = dest_path.stat().st_size
             if progress_cb is not None:
                 progress_cb(total, total)
@@ -391,10 +426,21 @@ def download_file_with_resume(
                 part_path.unlink(missing_ok=True)
                 existing_bytes = 0
 
-            if expected_size is not None and existing_bytes == expected_size and existing_bytes > 0:
-                if _verify_file_integrity(part_path, expected_sha256=expected_sha256, expected_size=expected_size):
+            if (
+                expected_size is not None
+                and existing_bytes == expected_size
+                and existing_bytes > 0
+            ):
+                if _verify_file_integrity(
+                    part_path,
+                    expected_sha256=expected_sha256,
+                    expected_size=expected_size,
+                ):
                     break
-                logger.warning("Existing partial download %s failed verification; restarting", part_path.name)
+                logger.warning(
+                    "Existing partial download %s failed verification; restarting",
+                    part_path.name,
+                )
                 part_path.unlink(missing_ok=True)
                 existing_bytes = 0
 
@@ -410,7 +456,9 @@ def download_file_with_resume(
                     http_err.close()
                     part_path.unlink(missing_ok=True)
                     existing_bytes = 0
-                    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+                    req = urllib.request.Request(
+                        url, headers={"User-Agent": _USER_AGENT}
+                    )
                     resp = urllib.request.urlopen(req, timeout=timeout_s)
                 else:
                     raise
@@ -420,8 +468,14 @@ def download_file_with_resume(
                 append_mode = False
                 if status_code == 206 and existing_bytes > 0:
                     cr = _parse_content_range(resp.headers.get("Content-Range"))
-                    if cr is None or cr[0] != existing_bytes or (
-                        expected_size is not None and cr[2] is not None and cr[2] != expected_size
+                    if (
+                        cr is None
+                        or cr[0] != existing_bytes
+                        or (
+                            expected_size is not None
+                            and cr[2] is not None
+                            and cr[2] != expected_size
+                        )
                     ):
                         part_path.unlink(missing_ok=True)
                         raise OSError(
@@ -433,8 +487,14 @@ def download_file_with_resume(
                     existing_bytes = 0
 
                 content_len_hdr = resp.headers.get("Content-Length")
-                content_len = int(content_len_hdr) if content_len_hdr and content_len_hdr.isdigit() else None
-                total_bytes = expected_size or ((existing_bytes + content_len) if content_len is not None else 0)
+                content_len = (
+                    int(content_len_hdr)
+                    if content_len_hdr and content_len_hdr.isdigit()
+                    else None
+                )
+                total_bytes = expected_size or (
+                    (existing_bytes + content_len) if content_len is not None else 0
+                )
 
                 bytes_done = existing_bytes
                 last_report = time.monotonic()
@@ -462,9 +522,13 @@ def download_file_with_resume(
             code = exc.code
             exc.close()
             if 400 <= code < 500 and code not in (408, 429):
-                raise RuntimeError(f"Download failed with HTTP {code} for {url}: {exc.reason}") from exc
+                raise RuntimeError(
+                    f"Download failed with HTTP {code} for {url}: {exc.reason}"
+                ) from exc
             if attempt >= max_retries:
-                raise RuntimeError(f"Download failed after {max_retries + 1} attempts for {url}: {exc}") from exc
+                raise RuntimeError(
+                    f"Download failed after {max_retries + 1} attempts for {url}: {exc}"
+                ) from exc
             time.sleep(min(4.0, 2.0**attempt))
         except (
             urllib.error.URLError,
@@ -475,7 +539,9 @@ def download_file_with_resume(
         ) as exc:
             last_exc = exc
             if attempt >= max_retries:
-                raise RuntimeError(f"Download failed after {max_retries + 1} attempts for {url}: {exc}") from exc
+                raise RuntimeError(
+                    f"Download failed after {max_retries + 1} attempts for {url}: {exc}"
+                ) from exc
             time.sleep(min(4.0, 2.0**attempt))
     else:  # pragma: no cover
         raise RuntimeError(f"Download failed for {url}: {last_exc}")
@@ -518,12 +584,16 @@ def _copy_stream_bounded(src: Any, dst: Any, *, total_written: int, limit: int) 
             break
         total_written += len(chunk)
         if total_written > limit:
-            raise RuntimeError(f"Runtime archive exceeded maximum extracted size ({limit} bytes)")
+            raise RuntimeError(
+                f"Runtime archive exceeded maximum extracted size ({limit} bytes)"
+            )
         dst.write(chunk)
     return total_written
 
 
-def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: Path) -> list[Path]:
+def extract_runtime_archive(
+    archive_path: Path, bin_dir: Path, *, staging_root: Path
+) -> list[Path]:
     """Safely extract llama-server binary and shared libraries into bin_dir atomically."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     staging_root.mkdir(parents=True, exist_ok=True)
@@ -551,7 +621,10 @@ def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: 
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(info, "r") as src, target.open("wb") as dst:
                         total_written = _copy_stream_bounded(
-                            src, dst, total_written=total_written, limit=_MAX_EXTRACTED_BYTES
+                            src,
+                            dst,
+                            total_written=total_written,
+                            limit=_MAX_EXTRACTED_BYTES,
                         )
         elif lower_name.endswith((".tar.gz", ".tgz")):
             with tarfile.open(archive_path, "r:gz") as tf:
@@ -579,7 +652,10 @@ def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: 
                             )
                         base_dir = target.parent if member.issym() else stage_root
                         resolved_link_target = (base_dir / link_name).resolve()
-                        if resolved_link_target == stage_root or not resolved_link_target.is_relative_to(stage_root):
+                        if (
+                            resolved_link_target == stage_root
+                            or not resolved_link_target.is_relative_to(stage_root)
+                        ):
                             raise RuntimeError(
                                 f"Unsafe tar link target: {member.name} -> {member.linkname}"
                             )
@@ -590,7 +666,10 @@ def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: 
                         continue
                     with src_f, target.open("wb") as dst:
                         total_written = _copy_stream_bounded(
-                            src_f, dst, total_written=total_written, limit=_MAX_EXTRACTED_BYTES
+                            src_f,
+                            dst,
+                            total_written=total_written,
+                            limit=_MAX_EXTRACTED_BYTES,
                         )
         else:
             raise ValueError(f"Unsupported runtime archive format: {archive_path.name}")
@@ -608,7 +687,9 @@ def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: 
                 )
             seen_names[src_file.name] = src_file
             dest_file = bin_dir / src_file.name
-            tmp_dest = bin_dir / f".{src_file.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            tmp_dest = (
+                bin_dir / f".{src_file.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
             shutil.copy2(src_file, tmp_dest)
             tmp_dest.replace(dest_file)
             if os.name != "nt" and (
@@ -633,7 +714,10 @@ def extract_runtime_archive(archive_path: Path, bin_dir: Path, *, staging_root: 
                     if not dest_target.exists():
                         remaining.append((stage_link, resolved_target))
                         continue
-                    tmp_link = bin_dir / f".{stage_link.name}.{os.getpid()}.{threading.get_ident()}.link.tmp"
+                    tmp_link = (
+                        bin_dir
+                        / f".{stage_link.name}.{os.getpid()}.{threading.get_ident()}.link.tmp"
+                    )
                     tmp_link.unlink(missing_ok=True)
                     try:
                         os.symlink(dest_target.name, tmp_link)
@@ -672,10 +756,15 @@ def download_runtime_and_model(
     app_paths.runtime_tmp_dir.mkdir(parents=True, exist_ok=True)
 
     catalog_repo = repo or CatalogRepository(app_paths.db_path)
-    runtime_spec: RuntimeBinarySpec = get_runtime_spec(backend, os_name=os_name, arch=arch)
+    runtime_spec: RuntimeBinarySpec = get_runtime_spec(
+        backend, os_name=os_name, arch=arch
+    )
     model_spec: ModelProfileSpec = get_model_profile(model_profile)
 
-    archives: list[ArchiveSpec] = [runtime_spec.archive, *runtime_spec.companion_archives]
+    archives: list[ArchiveSpec] = [
+        runtime_spec.archive,
+        *runtime_spec.companion_archives,
+    ]
     total_bytes = runtime_spec.total_size_bytes + model_spec.total_size_bytes
     total_mb = max(1, total_bytes // (1024 * 1024))
 
@@ -698,7 +787,9 @@ def download_runtime_and_model(
     completed_offset = 0
     last_db_push = 0.0
 
-    def make_progress_cb(label: str, expected_item_bytes: int) -> Callable[[int, int], None]:
+    def make_progress_cb(
+        label: str, expected_item_bytes: int
+    ) -> Callable[[int, int], None]:
         def _cb(item_done: int, item_total: int) -> None:
             nonlocal last_db_push
             now = time.monotonic()
@@ -736,7 +827,11 @@ def download_runtime_and_model(
                 message=f"Extracting {arc.filename}...",
             )
             try:
-                extract_runtime_archive(arc_dest, app_paths.runtime_bin_dir, staging_root=app_paths.runtime_tmp_dir)
+                extract_runtime_archive(
+                    arc_dest,
+                    app_paths.runtime_bin_dir,
+                    staging_root=app_paths.runtime_tmp_dir,
+                )
             finally:
                 arc_dest.unlink(missing_ok=True)
 
@@ -783,15 +878,21 @@ def download_runtime_and_model(
             "installed_at": installed_at,
         }
         manifest_path = _installed_manifest_path(app_paths)
-        manifest_tmp = manifest_path.with_name(f".{manifest_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        manifest_tmp.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
+        manifest_tmp = manifest_path.with_name(
+            f".{manifest_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        manifest_tmp.write_text(
+            json.dumps(manifest_payload, indent=2), encoding="utf-8"
+        )
         manifest_tmp.replace(manifest_path)
 
         # Persist chosen backend/model profile in settings (keep mode unless disabled)
         current_settings = load_ai_settings(catalog_repo)
         updated_settings = current_settings.model_copy(
             update={
-                "backend": backend if backend in ("auto", "cuda", "vulkan", "metal", "cpu") else runtime_spec.backend,
+                "backend": backend
+                if backend in ("auto", "cuda", "vulkan", "metal", "cpu")
+                else runtime_spec.backend,
                 "model_profile": model_spec.id,
                 "setup_wizard_completed": True,
             }
@@ -884,7 +985,10 @@ class LlamaServerManager:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return True
-            return self._terminating_proc is not None and self._terminating_proc.poll() is None
+            return (
+                self._terminating_proc is not None
+                and self._terminating_proc.poll() is None
+            )
 
     @property
     def base_url(self) -> str:
@@ -911,7 +1015,9 @@ class LlamaServerManager:
                 self._in_flight = max(0, self._in_flight - 1)
                 self._last_used = time.monotonic()
 
-    def build_endpoint_config(self, *, timeout_s: float = 120.0) -> VisionEndpointConfig:
+    def build_endpoint_config(
+        self, *, timeout_s: float = 120.0
+    ) -> VisionEndpointConfig:
         """Ensure server is running and return OpenAI-compatible VisionEndpointConfig."""
         self.start()
         self.touch()
@@ -936,7 +1042,11 @@ class LlamaServerManager:
             )
 
         explicit_backend = self.backend.strip().lower()
-        resolved_backend = (info.backend or "auto").lower() if explicit_backend == "auto" else explicit_backend
+        resolved_backend = (
+            (info.backend or "auto").lower()
+            if explicit_backend == "auto"
+            else explicit_backend
+        )
         if resolved_backend == "auto":
             resolved_backend = detect_hardware_capabilities().recommended_backend
         ngl = 0 if resolved_backend == "cpu" else int(self.gpu_layers)
@@ -968,27 +1078,42 @@ class LlamaServerManager:
         if sys.platform == "win32":
             env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
         elif sys.platform == "darwin":
-            env["DYLD_LIBRARY_PATH"] = bin_dir + os.pathsep + env.get("DYLD_LIBRARY_PATH", "")
+            env["DYLD_LIBRARY_PATH"] = (
+                bin_dir + os.pathsep + env.get("DYLD_LIBRARY_PATH", "")
+            )
         else:
-            env["LD_LIBRARY_PATH"] = bin_dir + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = (
+                bin_dir + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+            )
         return cmd, env
 
     def start(self) -> int:
         """Start llama-server if not already running and wait until /health returns 200."""
         prev_watchdog: threading.Thread | None = None
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None and self._port is not None:
+            if (
+                self._proc is not None
+                and self._proc.poll() is None
+                and self._port is not None
+            ):
                 self._last_used = time.monotonic()
                 return self._port
             if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
                 prev_watchdog = self._watchdog_thread
                 self._watchdog_stop.set()
 
-        if prev_watchdog is not None and prev_watchdog is not threading.current_thread():
+        if (
+            prev_watchdog is not None
+            and prev_watchdog is not threading.current_thread()
+        ):
             prev_watchdog.join(timeout=2.0)
 
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None and self._port is not None:
+            if (
+                self._proc is not None
+                and self._proc.poll() is None
+                and self._port is not None
+            ):
                 self._last_used = time.monotonic()
                 return self._port
             self._stopping = False
@@ -1109,10 +1234,15 @@ class LlamaServerManager:
             atexit.register(self.stop)
             self._atexit_registered = True
 
-        if not self._signals_installed and threading.current_thread() is threading.main_thread():
+        if (
+            not self._signals_installed
+            and threading.current_thread() is threading.main_thread()
+        ):
             self_ref = weakref.ref(self)
             prev_sigint = signal.getsignal(signal.SIGINT)
-            prev_sigterm = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+            prev_sigterm = (
+                signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+            )
 
             def _handle_sig(signum: int, frame: Any) -> None:
                 # Signal-safe: never acquire locks or call proc.wait() inside a signal handler.
@@ -1123,7 +1253,11 @@ class LlamaServerManager:
                 if callable(prev):
                     prev(signum, frame)
                 elif prev == signal.SIG_DFL:
-                    raise KeyboardInterrupt if signum == signal.SIGINT else SystemExit(128 + signum)
+                    raise (
+                        KeyboardInterrupt
+                        if signum == signal.SIGINT
+                        else SystemExit(128 + signum)
+                    )
 
             self._prev_sigint = prev_sigint
             signal.signal(signal.SIGINT, _handle_sig)
@@ -1205,7 +1339,10 @@ class LlamaServerManager:
         if watchdog is not None and watchdog is not threading.current_thread():
             watchdog.join(timeout=2.0)
 
-        if self._signals_installed and threading.current_thread() is threading.main_thread():
+        if (
+            self._signals_installed
+            and threading.current_thread() is threading.main_thread()
+        ):
             try:
                 if self._prev_sigint is not None:
                     signal.signal(signal.SIGINT, self._prev_sigint)

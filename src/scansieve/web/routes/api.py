@@ -16,7 +16,11 @@ from urllib.parse import parse_qs
 
 from pydantic import ValidationError
 
-from scansieve.ai.manifest import VALID_BACKENDS, VALID_MODEL_PROFILES, export_manifest_dict
+from scansieve.ai.manifest import (
+    VALID_BACKENDS,
+    VALID_MODEL_PROFILES,
+    export_manifest_dict,
+)
 from scansieve.ai.runtime import (
     AiRuntimeSettings,
     get_runtime_status,
@@ -59,7 +63,9 @@ _RE_EXPORT_ID = re.compile(r"^/api/exports/(\d+)$")
 _RE_EXPORT_RETRY = re.compile(r"^/api/exports/(\d+)/retry$")
 
 _VALID_STATUSES = frozenset({"pending", "approved", "rejected"})
-_VALID_CROP_ASPECT_MODES = frozenset({"keep", "free", "source", "3:2", "2:3", "4:3", "3:4", "6:7", "1:1", "16:9"})
+_VALID_CROP_ASPECT_MODES = frozenset(
+    {"keep", "free", "source", "3:2", "2:3", "4:3", "3:4", "6:7", "1:1", "16:9"}
+)
 _VALID_ROTATIONS = frozenset({0, 90, 180, 270})
 _VALID_DATE_SOURCES = frozenset({"vlm", "roll_propagated", "manual", "none"})
 _MAX_EXPORT_WORKERS = 32
@@ -207,7 +213,9 @@ class ApiRouter:
                 return self._handle_patch(path, raw_body)
             if method == "DELETE":
                 return self._handle_delete(path)
-            return error_response(f"Method {method} not allowed", HTTPStatus.METHOD_NOT_ALLOWED)
+            return error_response(
+                f"Method {method} not allowed", HTTPStatus.METHOD_NOT_ALLOWED
+            )
         except LookupError as exc:
             return error_response(str(exc), HTTPStatus.NOT_FOUND)
         except JobNotCancellableError as exc:
@@ -218,11 +226,17 @@ class ApiRouter:
             return error_response(str(exc), HTTPStatus.NOT_FOUND)
         except Exception:  # pragma: no cover - defensive server boundary
             logger.exception("Unhandled API error on %s %s", method, path)
-            return error_response("Internal server error", HTTPStatus.INTERNAL_SERVER_ERROR)
+            return error_response(
+                "Internal server error", HTTPStatus.INTERNAL_SERVER_ERROR
+            )
 
     def _get_crop_aspect_mode(self) -> str:
         raw_crop_cfg = self.repo.get_setting("crop_settings", {})
-        crop_aspect = raw_crop_cfg.get("aspect_mode", "keep") if isinstance(raw_crop_cfg, dict) else "keep"
+        crop_aspect = (
+            raw_crop_cfg.get("aspect_mode", "keep")
+            if isinstance(raw_crop_cfg, dict)
+            else "keep"
+        )
         return crop_aspect if crop_aspect in _VALID_CROP_ASPECT_MODES else "keep"
 
     def _handle_get(self, path: str, qs: dict[str, list[str]]) -> ApiResponse:
@@ -248,9 +262,13 @@ class ApiRouter:
                 folder = None
             return json_response(
                 {
-                    "counts": self.repo.get_filter_counts(root_id=root_id, folder=folder),
+                    "counts": self.repo.get_filter_counts(
+                        root_id=root_id, folder=folder
+                    ),
                     "catalog": self.repo.get_status_summary(),
-                    "unanalyzed_geometry": len(self.repo.list_sources_for_geometry(recompute=False)),
+                    "unanalyzed_geometry": len(
+                        self.repo.list_sources_for_geometry(recompute=False)
+                    ),
                     "crop_settings": {"aspect_mode": self._get_crop_aspect_mode()},
                 }
             )
@@ -268,7 +286,9 @@ class ApiRouter:
                 server_port=port,
             )
             status_payload["manifest"] = export_manifest_dict()
-            status_payload["unanalyzed_count"] = len(self.repo.list_frames_for_vlm(reanalyze=False))
+            status_payload["unanalyzed_count"] = len(
+                self.repo.list_frames_for_vlm(reanalyze=False)
+            )
             return json_response(status_payload)
 
         if path == "/api/export/settings":
@@ -278,7 +298,9 @@ class ApiRouter:
             try:
                 profile = ExportProfile.model_validate(saved.get("profile") or {})
             except ValidationError:
-                logger.warning("Corrupt export_settings profile in SQLite; falling back to defaults")
+                logger.warning(
+                    "Corrupt export_settings profile in SQLite; falling back to defaults"
+                )
                 profile = ExportProfile()
             return json_response(
                 {
@@ -296,9 +318,15 @@ class ApiRouter:
         if m := _RE_EXPORT_ID.match(path):
             run_id = int(m.group(1))
             item_status = _first(qs, "status") or None
-            if item_status is not None and item_status not in ("queued", "done", "failed"):
+            if item_status is not None and item_status not in (
+                "queued",
+                "done",
+                "failed",
+            ):
                 raise ValueError(f"Invalid export item status: {item_status!r}")
-            run = self.repo.get_export_run(run_id, include_items=True, item_status=item_status)
+            run = self.repo.get_export_run(
+                run_id, include_items=True, item_status=item_status
+            )
             if run is None:
                 raise LookupError(f"Export run {run_id} not found")
             return json_response(run)
@@ -307,7 +335,13 @@ class ApiRouter:
             raw_limit = _parse_int_param(_first(qs, "limit"), default=25)
             limit = 25 if raw_limit is None else max(1, min(100, raw_limit))
             status = _first(qs, "status") or None
-            if status is not None and status not in ("queued", "running", "completed", "failed", "cancelled"):
+            if status is not None and status not in (
+                "queued",
+                "running",
+                "completed",
+                "failed",
+                "cancelled",
+            ):
                 raise ValueError(f"Invalid job status filter: {status!r}")
             jobs = self.repo.list_jobs(limit=limit, status=status)
             active_count = self.repo.count_active_jobs()
@@ -334,13 +368,20 @@ class ApiRouter:
             is_uninverted_neg = _parse_bool_param(_first(qs, "is_uninverted_neg"))
             is_multiframe = _parse_bool_param(_first(qs, "is_multiframe"))
             date_state = _first(qs, "date_state") or None
-            if date_state is not None and date_state not in ("dated", "undated", "ambiguous"):
+            if date_state is not None and date_state not in (
+                "dated",
+                "undated",
+                "ambiguous",
+            ):
                 raise ValueError(f"Invalid date_state filter: {date_state!r}")
             q = _first(qs, "q") or None
             sort = _first(qs, "sort") or "path"
             order = _first(qs, "order") or "asc"
             page = max(1, _parse_int_param(_first(qs, "page"), default=1) or 1)
-            per_page = max(1, min(500, _parse_int_param(_first(qs, "per_page"), default=100) or 100))
+            per_page = max(
+                1,
+                min(500, _parse_int_param(_first(qs, "per_page"), default=100) or 100),
+            )
 
             items, total = self.repo.list_frames(
                 root_id=root_id,
@@ -404,7 +445,9 @@ class ApiRouter:
 
             mode = (_first(qs, "mode") or "after").strip().lower()
             if mode not in ("before", "after"):
-                raise ValueError(f"Invalid render mode {mode!r}; expected 'before' or 'after'")
+                raise ValueError(
+                    f"Invalid render mode {mode!r}; expected 'before' or 'after'"
+                )
 
             recipe_override: FrameRecipe | None = None
             raw_recipe = _first(qs, "preview_recipe")
@@ -415,9 +458,17 @@ class ApiRouter:
             geom_override: FrameGeometry | None = None
             has_geom_override = any(
                 _first(qs, k) is not None
-                for k in ("crop_x", "crop_y", "crop_w", "crop_h", "deskew_deg", "rotation_deg")
+                for k in (
+                    "crop_x",
+                    "crop_y",
+                    "crop_w",
+                    "crop_h",
+                    "deskew_deg",
+                    "rotation_deg",
+                )
             )
             if has_geom_override:
+
                 def _qf(name: str, fallback: float) -> float:
                     raw_v = _first(qs, name)
                     val = fallback if raw_v in (None, "") else float(raw_v)
@@ -431,7 +482,9 @@ class ApiRouter:
                 ch = _qf("crop_h", float(row["crop_h"]))
                 deskew = _qf("deskew_deg", float(row["deskew_deg"]))
                 raw_rot = _first(qs, "rotation_deg")
-                rot = (int(row["rotation_deg"]) if raw_rot in (None, "") else int(raw_rot)) % 360
+                rot = (
+                    int(row["rotation_deg"]) if raw_rot in (None, "") else int(raw_rot)
+                ) % 360
                 if rot not in _VALID_ROTATIONS:
                     raise ValueError("rotation_deg must be one of 0, 90, 180, 270")
                 geom_override = FrameGeometry(
@@ -498,7 +551,9 @@ class ApiRouter:
                         proxy_abs = cand_proxy
                 except OSError:
                     proxy_abs = None
-            arr = self.proxy_cache.get_source_image(source_id, proxy_abs, Path(str(src["abs_path_norm"])))
+            arr = self.proxy_cache.get_source_image(
+                source_id, proxy_abs, Path(str(src["abs_path_norm"]))
+            )
             arr_resized = _resize_max_edge(arr, PREVIEW_JPEG_MAX_EDGE)
             icc_raw = src["icc_bytes"]
             icc_bytes = bytes(icc_raw) if icc_raw is not None else None
@@ -541,10 +596,18 @@ class ApiRouter:
             label = body.get("label")
             if label is not None and not isinstance(label, str):
                 raise ValueError("'label' must be a string")
-            auto_analyze = _require_bool(body["auto_analyze"], "auto_analyze") if "auto_analyze" in body else True
+            auto_analyze = (
+                _require_bool(body["auto_analyze"], "auto_analyze")
+                if "auto_analyze" in body
+                else True
+            )
 
-            root_id = self.repo.upsert_root(root_path, label=(label.strip() if label else None))
-            job_id = self.job_runner.submit_scan_and_geometry(root_path, auto_analyze=auto_analyze)
+            root_id = self.repo.upsert_root(
+                root_path, label=(label.strip() if label else None)
+            )
+            job_id = self.job_runner.submit_scan_and_geometry(
+                root_path, auto_analyze=auto_analyze
+            )
             return json_response(
                 {
                     "root": self.repo.get_root(root_id),
@@ -558,20 +621,32 @@ class ApiRouter:
             root = self.repo.get_root(root_id)
             if root is None:
                 raise LookupError(f"Root {root_id} not found")
-            job_id = self.job_runner.submit_scan_and_geometry(Path(root["path"]), auto_analyze=True)
+            job_id = self.job_runner.submit_scan_and_geometry(
+                Path(root["path"]), auto_analyze=True
+            )
             return json_response(
                 {"root": root, "job": self.repo.get_job(job_id)},
                 status=HTTPStatus.ACCEPTED,
             )
 
         if path == "/api/jobs/analyze-geometry":
-            recompute = _require_bool(body["recompute"], "recompute") if "recompute" in body else False
-            force_split = _require_bool(body["force_split"], "force_split") if "force_split" in body else False
+            recompute = (
+                _require_bool(body["recompute"], "recompute")
+                if "recompute" in body
+                else False
+            )
+            force_split = (
+                _require_bool(body["force_split"], "force_split")
+                if "force_split" in body
+                else False
+            )
             job_id = self.job_runner.submit_geometry_analysis(
                 recompute=recompute,
                 force_split=force_split,
             )
-            return json_response({"job": self.repo.get_job(job_id)}, status=HTTPStatus.ACCEPTED)
+            return json_response(
+                {"job": self.repo.get_job(job_id)}, status=HTTPStatus.ACCEPTED
+            )
 
         if path == "/api/ai/settings":
             existing = load_ai_settings(self.repo).model_dump()
@@ -598,9 +673,13 @@ class ApiRouter:
         if path == "/api/ai/download":
             settings = load_ai_settings(self.repo)
             backend = str(body.get("backend") or settings.backend).strip().lower()
-            model_profile = str(body.get("model_profile") or settings.model_profile).strip().lower()
+            model_profile = (
+                str(body.get("model_profile") or settings.model_profile).strip().lower()
+            )
             if backend not in VALID_BACKENDS:
-                raise ValueError(f"Invalid backend {backend!r}; expected one of {VALID_BACKENDS}")
+                raise ValueError(
+                    f"Invalid backend {backend!r}; expected one of {VALID_BACKENDS}"
+                )
             if model_profile not in VALID_MODEL_PROFILES:
                 raise ValueError(
                     f"Invalid model_profile {model_profile!r}; expected one of {VALID_MODEL_PROFILES}"
@@ -611,22 +690,36 @@ class ApiRouter:
                 model_profile=model_profile,
                 force=force,
             )
-            return json_response({"job": self.repo.get_job(job_id)}, status=HTTPStatus.ACCEPTED)
+            return json_response(
+                {"job": self.repo.get_job(job_id)}, status=HTTPStatus.ACCEPTED
+            )
 
         if path == "/api/jobs/analyze-ai":
-            reanalyze = _require_bool(body["reanalyze"], "reanalyze") if "reanalyze" in body else False
+            reanalyze = (
+                _require_bool(body["reanalyze"], "reanalyze")
+                if "reanalyze" in body
+                else False
+            )
             endpoint_url = body.get("endpoint_url")
             if endpoint_url is not None:
-                endpoint_url = validate_http_url(str(endpoint_url), allow_empty=True) or None
+                endpoint_url = (
+                    validate_http_url(str(endpoint_url), allow_empty=True) or None
+                )
             model_name = body.get("model_name")
             if model_name is not None:
                 model_name = str(model_name).strip() or None
             threshold = None
             if body.get("confidence_threshold") is not None:
-                threshold = _require_float(body["confidence_threshold"], "confidence_threshold")
+                threshold = _require_float(
+                    body["confidence_threshold"], "confidence_threshold"
+                )
                 if threshold < 0.0 or threshold > 1.0:
                     raise ValueError("confidence_threshold must be in [0.0, 1.0]")
-            corner_zoom = _require_bool(body["corner_zoom"], "corner_zoom") if "corner_zoom" in body else None
+            corner_zoom = (
+                _require_bool(body["corner_zoom"], "corner_zoom")
+                if "corner_zoom" in body
+                else None
+            )
             job_id = self.job_runner.submit_vlm_analysis(
                 reanalyze=reanalyze,
                 endpoint_url=endpoint_url,
@@ -634,7 +727,9 @@ class ApiRouter:
                 confidence_threshold=threshold,
                 corner_zoom=corner_zoom,
             )
-            return json_response({"job": self.repo.get_job(job_id)}, status=HTTPStatus.ACCEPTED)
+            return json_response(
+                {"job": self.repo.get_job(job_id)}, status=HTTPStatus.ACCEPTED
+            )
 
         if m := _RE_JOB_CANCEL.match(path):
             job_id = int(m.group(1))
@@ -669,12 +764,21 @@ class ApiRouter:
                     raise ValueError("'destination_path' must be a string")
             else:
                 dest = str(saved.get("destination_path") or "").strip()
-            raw_prof = body.get("profile") if isinstance(body.get("profile"), dict) else body
-            merged_prof = {**(saved.get("profile") or {}), **{k: v for k, v in raw_prof.items() if k != "destination_path"}}
+            raw_prof = (
+                body.get("profile") if isinstance(body.get("profile"), dict) else body
+            )
+            merged_prof = {
+                **(saved.get("profile") or {}),
+                **{k: v for k, v in raw_prof.items() if k != "destination_path"},
+            }
             # Never persist transient "selection" as the default scope across sessions.
             if merged_prof.get("scope") == "selection":
                 prev_scope = (saved.get("profile") or {}).get("scope")
-                merged_prof["scope"] = prev_scope if prev_scope and prev_scope != "selection" else "approved"
+                merged_prof["scope"] = (
+                    prev_scope
+                    if prev_scope and prev_scope != "selection"
+                    else "approved"
+                )
             profile = ExportProfile.model_validate(merged_prof)
             self.repo.set_setting(
                 "export_settings",
@@ -692,12 +796,18 @@ class ApiRouter:
             dest_raw = str(body.get("destination_path") or "").strip()
             if not dest_raw:
                 raise ValueError("'destination_path' is required")
-            raw_prof = body.get("profile") if isinstance(body.get("profile"), dict) else body
+            raw_prof = (
+                body.get("profile") if isinstance(body.get("profile"), dict) else body
+            )
             profile = ExportProfile.model_validate(raw_prof)
             frame_ids = body.get("frame_ids")
             if frame_ids is not None:
                 frame_ids = _require_int_list(frame_ids, "frame_ids")
-            root_id = _require_int(body["root_id"], "root_id") if body.get("root_id") is not None else None
+            root_id = (
+                _require_int(body["root_id"], "root_id")
+                if body.get("root_id") is not None
+                else None
+            )
             folder = str(body["folder"]) if body.get("folder") is not None else None
             limit = max(1, min(25, _require_int(body.get("limit", 8), "limit")))
             return json_response(
@@ -716,14 +826,24 @@ class ApiRouter:
             dest_raw = str(body.get("destination_path") or "").strip()
             if not dest_raw:
                 raise ValueError("'destination_path' is required")
-            raw_prof = body.get("profile") if isinstance(body.get("profile"), dict) else body
+            raw_prof = (
+                body.get("profile") if isinstance(body.get("profile"), dict) else body
+            )
             profile = ExportProfile.model_validate(raw_prof)
             frame_ids = body.get("frame_ids")
             if frame_ids is not None:
                 frame_ids = _require_int_list(frame_ids, "frame_ids")
-            root_id = _require_int(body["root_id"], "root_id") if body.get("root_id") is not None else None
+            root_id = (
+                _require_int(body["root_id"], "root_id")
+                if body.get("root_id") is not None
+                else None
+            )
             folder = str(body["folder"]) if body.get("folder") is not None else None
-            workers = _validate_workers(body["workers"]) if body.get("workers") is not None else None
+            workers = (
+                _validate_workers(body["workers"])
+                if body.get("workers") is not None
+                else None
+            )
 
             saved_existing = self.repo.get_setting("export_settings", {})
             saved_prof = dict(profile.model_dump())
@@ -733,7 +853,11 @@ class ApiRouter:
                     if isinstance(saved_existing, dict)
                     else None
                 )
-                saved_prof["scope"] = prev_scope if prev_scope and prev_scope != "selection" else "approved"
+                saved_prof["scope"] = (
+                    prev_scope
+                    if prev_scope and prev_scope != "selection"
+                    else "approved"
+                )
             self.repo.set_setting(
                 "export_settings",
                 {"destination_path": dest_raw, "profile": saved_prof},
@@ -768,7 +892,11 @@ class ApiRouter:
 
         if m := _RE_EXPORT_RETRY.match(path):
             run_id = int(m.group(1))
-            workers = _validate_workers(body["workers"]) if body.get("workers") is not None else None
+            workers = (
+                _validate_workers(body["workers"])
+                if body.get("workers") is not None
+                else None
+            )
             job_id = self.job_runner.submit_export_retry(run_id, workers=workers)
             return json_response(
                 {
@@ -831,7 +959,9 @@ class ApiRouter:
 
         if "is_uninverted_neg" in body:
             updates["is_uninverted_neg"] = (
-                1 if _require_bool(body["is_uninverted_neg"], "is_uninverted_neg") else 0
+                1
+                if _require_bool(body["is_uninverted_neg"], "is_uninverted_neg")
+                else 0
             )
 
         if "recipe" in body:
@@ -852,8 +982,14 @@ class ApiRouter:
                 updates["date_iso"] = _validate_iso_date(str(raw_date))
                 updates["date_source"] = body.get("date_source", "manual")
                 updates["date_ambiguous"] = (
-                    1 if _require_bool(body["date_ambiguous"], "date_ambiguous") else 0
-                ) if "date_ambiguous" in body else 0
+                    (
+                        1
+                        if _require_bool(body["date_ambiguous"], "date_ambiguous")
+                        else 0
+                    )
+                    if "date_ambiguous" in body
+                    else 0
+                )
 
         if "date_source" in body and "date_source" not in updates:
             ds = str(body["date_source"])
@@ -862,9 +998,14 @@ class ApiRouter:
             updates["date_source"] = ds
 
         if "date_ambiguous" in body and "date_ambiguous" not in updates:
-            updates["date_ambiguous"] = 1 if _require_bool(body["date_ambiguous"], "date_ambiguous") else 0
+            updates["date_ambiguous"] = (
+                1 if _require_bool(body["date_ambiguous"], "date_ambiguous") else 0
+            )
 
-        if "date_source" in updates and updates["date_source"] not in _VALID_DATE_SOURCES:
+        if (
+            "date_source" in updates
+            and updates["date_source"] not in _VALID_DATE_SOURCES
+        ):
             raise ValueError(f"Invalid date_source: {updates['date_source']!r}")
 
         if "status" in body:
@@ -873,11 +1014,15 @@ class ApiRouter:
                 raise ValueError(f"Invalid status: {st!r}")
             updates["status"] = st
 
-        if "clear_needs_review" in body and _require_bool(body["clear_needs_review"], "clear_needs_review"):
+        if "clear_needs_review" in body and _require_bool(
+            body["clear_needs_review"], "clear_needs_review"
+        ):
             updates["needs_review"] = 0
             updates["review_reasons_json"] = "[]"
         elif "needs_review" in body:
-            updates["needs_review"] = 1 if _require_bool(body["needs_review"], "needs_review") else 0
+            updates["needs_review"] = (
+                1 if _require_bool(body["needs_review"], "needs_review") else 0
+            )
 
         updated = self.repo.update_frame(frame_id, updates)
         if updated is None:
@@ -950,7 +1095,11 @@ class ApiRouter:
 
         affected_ids: list[int] = []
         if action in ("approve", "reject", "pending"):
-            st = "approved" if action == "approve" else ("rejected" if action == "reject" else "pending")
+            st = (
+                "approved"
+                if action == "approve"
+                else ("rejected" if action == "reject" else "pending")
+            )
             clear_review = (
                 _require_bool(body["clear_needs_review"], "clear_needs_review")
                 if "clear_needs_review" in body
@@ -962,39 +1111,59 @@ class ApiRouter:
                 clear_needs_review=clear_review,
             )
         elif action == "clear_review":
-            affected_ids = self.repo.batch_update_frames(target_ids, clear_needs_review=True)
+            affected_ids = self.repo.batch_update_frames(
+                target_ids, clear_needs_review=True
+            )
         elif action == "rotate":
             if body.get("rotation_deg") is not None:
                 rot = int(body["rotation_deg"])
                 if rot not in _VALID_ROTATIONS:
                     raise ValueError("rotation_deg must be one of 0, 90, 180, 270")
-                affected_ids = self.repo.batch_update_frames(target_ids, rotation_deg=rot)
+                affected_ids = self.repo.batch_update_frames(
+                    target_ids, rotation_deg=rot
+                )
             else:
                 delta = int(body.get("delta_deg", 90))
                 if delta % 90 != 0:
                     raise ValueError("delta_deg must be a multiple of 90")
-                affected_ids = self.repo.batch_update_frames(target_ids, delta_rotation_deg=delta)
+                affected_ids = self.repo.batch_update_frames(
+                    target_ids, delta_rotation_deg=delta
+                )
         elif action == "apply_recipe":
             recipe_json: str
             if body.get("source_frame_id") is not None:
                 src_frame = self.repo.get_frame_detail(int(body["source_frame_id"]))
                 if src_frame is None:
-                    raise LookupError(f"Source frame {body['source_frame_id']} not found")
-                recipe_json = FrameRecipe.model_validate(src_frame["recipe"]).model_dump_json()
+                    raise LookupError(
+                        f"Source frame {body['source_frame_id']} not found"
+                    )
+                recipe_json = FrameRecipe.model_validate(
+                    src_frame["recipe"]
+                ).model_dump_json()
             elif isinstance(body.get("recipe"), dict):
-                recipe_json = FrameRecipe.model_validate(body["recipe"]).model_dump_json()
+                recipe_json = FrameRecipe.model_validate(
+                    body["recipe"]
+                ).model_dump_json()
             else:
-                raise ValueError("'recipe' or 'source_frame_id' is required for apply_recipe")
-            affected_ids = self.repo.batch_update_frames(target_ids, recipe_json=recipe_json)
+                raise ValueError(
+                    "'recipe' or 'source_frame_id' is required for apply_recipe"
+                )
+            affected_ids = self.repo.batch_update_frames(
+                target_ids, recipe_json=recipe_json
+            )
         elif action in ("propagate_date", "assign_date"):
             date_iso: str | None = None
             if body.get("source_frame_id") is not None:
                 src_frame = self.repo.get_frame_detail(int(body["source_frame_id"]))
                 if src_frame is None:
-                    raise LookupError(f"Source frame {body['source_frame_id']} not found")
+                    raise LookupError(
+                        f"Source frame {body['source_frame_id']} not found"
+                    )
                 raw_date = src_frame["date_iso"]
                 if not raw_date:
-                    raise ValueError("Source frame does not have a date_iso to propagate")
+                    raise ValueError(
+                        "Source frame does not have a date_iso to propagate"
+                    )
                 date_iso = _validate_iso_date(str(raw_date))
                 default_source = "roll_propagated"
             elif "date_iso" in body:
@@ -1004,7 +1173,11 @@ class ApiRouter:
                     default_source = "none"
                 else:
                     date_iso = _validate_iso_date(str(raw_date))
-                    default_source = "roll_propagated" if (folder is not None or action == "propagate_date") else "manual"
+                    default_source = (
+                        "roll_propagated"
+                        if (folder is not None or action == "propagate_date")
+                        else "manual"
+                    )
             else:
                 raise ValueError("'date_iso' or 'source_frame_id' is required")
 
@@ -1028,16 +1201,22 @@ class ApiRouter:
             raise ValueError(f"Unsupported batch action: {action!r}")
 
         invalidate_thumbnails(self.paths, affected_ids)
-        return json_response({"updated_count": len(affected_ids), "frame_ids": affected_ids})
+        return json_response(
+            {"updated_count": len(affected_ids), "frame_ids": affected_ids}
+        )
 
-    def _handle_source_frames(self, source_id: int, body: dict[str, Any]) -> ApiResponse:
+    def _handle_source_frames(
+        self, source_id: int, body: dict[str, Any]
+    ) -> ApiResponse:
         src = self.repo.get_source_info(source_id)
         if src is None:
             raise LookupError(f"Source file {source_id} not found")
 
         proxy_rel = src["proxy_rel_path"]
         proxy_abs = (self.paths.data_dir / str(proxy_rel)) if proxy_rel else None
-        arr = self.proxy_cache.get_source_image(source_id, proxy_abs, Path(str(src["abs_path_norm"])))
+        arr = self.proxy_cache.get_source_image(
+            source_id, proxy_abs, Path(str(src["abs_path_norm"]))
+        )
         icc_raw = src["icc_bytes"]
         icc_bytes = bytes(icc_raw) if icc_raw is not None else None
 
@@ -1050,7 +1229,9 @@ class ApiRouter:
             for fg in geom_res.frames:
                 state = detect_image_state(arr, fg, icc_bytes=icc_bytes)
                 recipe = FrameRecipe(invert_negative=state.is_uninverted_neg)
-                reasons = tuple(dict.fromkeys([*fg.review_reasons, *state.review_reasons]))
+                reasons = tuple(
+                    dict.fromkeys([*fg.review_reasons, *state.review_reasons])
+                )
                 payloads.append(
                     FrameAnalysisPayload(
                         frame_index=fg.frame_index,

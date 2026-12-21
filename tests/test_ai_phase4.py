@@ -60,7 +60,9 @@ class _FastLoopbackServer(ThreadingHTTPServer):
         self.server_port = int(port)
 
 
-def _write_test_frame(path: Path, *, seed: int = 1, marker_corner: str = "top_left") -> None:
+def _write_test_frame(
+    path: Path, *, seed: int = 1, marker_corner: str = "top_left"
+) -> None:
     """Create a synthetic 16-bit RGB TIFF with a distinct asymmetric marker for orientation tests."""
     path.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
@@ -100,7 +102,9 @@ def test_manifest_pinned_targets_and_models() -> None:
 
     profiles = manifest.list_model_profiles()
     assert [p.id for p in profiles] == list(manifest.VALID_MODEL_PROFILES)
-    assert {"lite", "default", "qwen3_8b", "quality", "ultra"}.issubset({p.id for p in profiles})
+    assert {"lite", "default", "qwen3_8b", "quality", "ultra"}.issubset(
+        {p.id for p in profiles}
+    )
     for prof in profiles:
         assert prof.model_file.url.startswith("https://huggingface.co/")
         assert prof.mmproj_file.url.startswith("https://huggingface.co/")
@@ -123,7 +127,9 @@ def test_hardware_detection_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hw_mac.metal_available is True
 
     # Windows + NVIDIA GPU -> cuda
-    monkeypatch.setattr(manifest, "_probe_nvidia_gpu", lambda: (True, "RTX 4090, 24564 MiB"))
+    monkeypatch.setattr(
+        manifest, "_probe_nvidia_gpu", lambda: (True, "RTX 4090, 24564 MiB")
+    )
     monkeypatch.setattr(manifest, "_probe_vulkan", lambda _os: True)
     hw_win_nv = manifest.detect_hardware_capabilities(os_name="Windows", arch="AMD64")
     assert hw_win_nv.recommended_backend == "cuda"
@@ -170,7 +176,9 @@ def _range_file_server(files: dict[str, bytes]):
                     return
                 slice_data = data[start:]
                 self.send_response(HTTPStatus.PARTIAL_CONTENT)
-                self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}"
+                )
                 self.send_header("Content-Length", str(len(slice_data)))
                 self.end_headers()
                 self.wfile.write(slice_data)
@@ -181,7 +189,9 @@ def _range_file_server(files: dict[str, bytes]):
             self.wfile.write(data)
 
     srv = _FastLoopbackServer(("127.0.0.1", 0), Handler)
-    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     th.start()
     try:
         yield int(srv.server_address[1])
@@ -191,7 +201,9 @@ def _range_file_server(files: dict[str, bytes]):
         th.join(timeout=3.0)
 
 
-def test_download_resume_sha256_and_archive_extraction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_resume_sha256_and_archive_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Build synthetic zip (Windows) and tar.gz (Linux) containing llama-server
     exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
     zip_buf = io.BytesIO()
@@ -253,7 +265,9 @@ def test_download_resume_sha256_and_archive_extraction(tmp_path: Path, monkeypat
         # Test tar.gz safe extraction directly
         tar_path = tmp_path / "runtime.tar.gz"
         tar_path.write_bytes(tar_bytes)
-        extract_runtime_archive(tar_path, tmp_path / "tar_bin", staging_root=tmp_path / "stage")
+        extract_runtime_archive(
+            tar_path, tmp_path / "tar_bin", staging_root=tmp_path / "stage"
+        )
         assert (tmp_path / "tar_bin" / exe_name).is_file()
 
         # Test full download_runtime_and_model into data/runtime/
@@ -299,7 +313,9 @@ def test_download_resume_sha256_and_archive_extraction(tmp_path: Path, monkeypat
         monkeypatch.setattr(rt_mod, "get_model_profile", lambda *_a, **_kw: fake_model)
 
         paths = get_app_paths(tmp_path / "app_data")
-        info = download_runtime_and_model(paths=paths, backend="cpu", model_profile="lite")
+        info = download_runtime_and_model(
+            paths=paths, backend="cpu", model_profile="lite"
+        )
         assert info.installed is True
         assert (paths.runtime_bin_dir / exe_name).is_file()
         assert (paths.runtime_models_dir / "model.gguf").is_file()
@@ -360,8 +376,15 @@ srv.serve_forever()
 
     import os
 
-    def _fake_cmd(self: LlamaServerManager, port: int) -> tuple[list[str], dict[str, str]]:
-        return [sys.executable, str(fake_script), "--port", str(port)], os.environ.copy()
+    def _fake_cmd(
+        self: LlamaServerManager, port: int
+    ) -> tuple[list[str], dict[str, str]]:
+        return [
+            sys.executable,
+            str(fake_script),
+            "--port",
+            str(port),
+        ], os.environ.copy()
 
     monkeypatch.setattr(LlamaServerManager, "_resolve_command_and_env", _fake_cmd)
 
@@ -407,16 +430,25 @@ def test_rotation_sign_convention_matches_pipeline() -> None:
     # pipeline.apply_geometry_f32 restore the exact upright array!
     cases = [
         (0, upright),
-        (90, np.rot90(upright, k=1)),    # raw top points LEFT (9 o'clock) -> needs 90 CW
-        (180, np.rot90(upright, k=2)),   # raw top points DOWN (6 o'clock) -> needs 180
-        (270, np.rot90(upright, k=-1)),  # raw top points RIGHT (3 o'clock) -> needs 270 CW (90 CCW)
+        (90, np.rot90(upright, k=1)),  # raw top points LEFT (9 o'clock) -> needs 90 CW
+        (180, np.rot90(upright, k=2)),  # raw top points DOWN (6 o'clock) -> needs 180
+        (
+            270,
+            np.rot90(upright, k=-1),
+        ),  # raw top points RIGHT (3 o'clock) -> needs 270 CW (90 CCW)
     ]
 
     for needed_cw_deg, raw_scan in cases:
         restored_analyzer = rotate_image_cw(raw_scan, needed_cw_deg)
         restored_pipeline = apply_geometry_f32(
             raw_scan,
-            FrameGeometry(crop_x=0.0, crop_y=0.0, crop_w=1.0, crop_h=1.0, rotation_deg=needed_cw_deg),
+            FrameGeometry(
+                crop_x=0.0,
+                crop_y=0.0,
+                crop_w=1.0,
+                crop_h=1.0,
+                rotation_deg=needed_cw_deg,
+            ),
         )
         assert np.allclose(restored_analyzer, upright, atol=1e-6)
         assert np.allclose(restored_pipeline, upright, atol=1e-6)
@@ -424,12 +456,18 @@ def test_rotation_sign_convention_matches_pipeline() -> None:
     from scansieve.ai.analyzer import VlmFrameResponse
 
     # Verify scene_top_direction deterministically overrides sign-flipped VLM rotation_deg
-    for direction, expected_deg in (("up", 0), ("left", 90), ("down", 180), ("right", 270)):
+    for direction, expected_deg in (
+        ("up", 0),
+        ("left", 90),
+        ("down", 180),
+        ("right", 270),
+    ):
         parsed = VlmFrameResponse.model_validate(
             {
                 "orientation_cue": "Test cue",
                 "scene_top_direction": direction,
-                "rotation_deg": (expected_deg + 180) % 360,  # intentionally wrong model deg
+                "rotation_deg": (expected_deg + 180)
+                % 360,  # intentionally wrong model deg
                 "rotation_confidence": 0.95,
                 "has_date_stamp": False,
             }
@@ -474,7 +512,10 @@ def _mock_vlm_server(responder: Any):
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": json.dumps(result_obj)},
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(result_obj),
+                        },
                         "finish_reason": "stop",
                     }
                 ],
@@ -487,7 +528,9 @@ def _mock_vlm_server(responder: Any):
             self.wfile.write(raw)
 
     srv = _FastLoopbackServer(("127.0.0.1", 0), Handler)
-    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     th.start()
     try:
         yield int(srv.server_address[1]), requests_log
@@ -520,8 +563,13 @@ def test_vlm_analyzer_corner_zoom_and_roll_disambiguation(tmp_path: Path) -> Non
     assert len(frames) == 8
 
     # Inject a Phase 2 review reason on roll_mm_dd_yy/01_unambig.tif to verify VLM preserves non-VLM reasons
-    target_mm = next(f for f in frames if f["rel_path"] == "roll_mm_dd_yy/01_unambig.tif")
-    repo.update_frame(target_mm["id"], {"needs_review": 1, "review_reasons_json": json.dumps(["low_crop_confidence"])})
+    target_mm = next(
+        f for f in frames if f["rel_path"] == "roll_mm_dd_yy/01_unambig.tif"
+    )
+    repo.update_frame(
+        target_mm["id"],
+        {"needs_review": 1, "review_reasons_json": json.dumps(["low_crop_confidence"])},
+    )
 
     # Script mock VLM responses in exact frame order (sorted by rel_path)
     call_seq = {"idx": 0}
@@ -643,7 +691,9 @@ def test_vlm_analyzer_corner_zoom_and_roll_disambiguation(tmp_path: Path) -> Non
     zoom_calls: list[tuple[str, tuple[int, int]]] = []
     last_key = {"k": ""}
 
-    def responder(_n: int, prompt_text: str, img_size: tuple[int, int], _body: dict[str, Any]) -> dict[str, Any]:
+    def responder(
+        _n: int, prompt_text: str, img_size: tuple[int, int], _body: dict[str, Any]
+    ) -> dict[str, Any]:
         if "full-resolution zoom" in prompt_text:
             k = last_key["k"]
             zoom_calls.append((k, img_size))
@@ -750,16 +800,22 @@ def test_corner_zoom_crops_rotated_upright_corner() -> None:
     assert arr[..., 2].max() > 200
 
 
-def test_vlm_2x2_orientation_grid_corrects_180_to_90_and_remaps_corner(tmp_path: Path) -> None:
+def test_vlm_2x2_orientation_grid_corrects_180_to_90_and_remaps_corner(
+    tmp_path: Path,
+) -> None:
     scans = tmp_path / "scans_grid"
-    _write_test_frame(scans / "portrait_sideways.tif", seed=42, marker_corner="top_right")
+    _write_test_frame(
+        scans / "portrait_sideways.tif", seed=42, marker_corner="top_right"
+    )
     paths = get_app_paths(tmp_path / "data_grid")
     scan_root(scans, paths=paths, workers=1)
     analyze_catalog_geometry(paths=paths, workers=1)
 
     zoom_prompts: list[str] = []
 
-    def responder(_n: int, prompt_text: str, img_size: tuple[int, int], _body: dict[str, Any]) -> dict[str, Any]:
+    def responder(
+        _n: int, prompt_text: str, img_size: tuple[int, int], _body: dict[str, Any]
+    ) -> dict[str, Any]:
         if "2x2" in prompt_text or "Compare panels" in prompt_text:
             # Verify grid dimensions (near-square 2x2 montage plus label header banners)
             assert abs(img_size[0] - img_size[1]) <= 90
@@ -826,7 +882,9 @@ def test_cli_no_ai_and_endpoint_analyze(tmp_path: Path) -> None:
     data_dir = tmp_path / "cli_data"
 
     # --no-ai works with zero runtime downloaded
-    res_no_ai = runner.invoke(cli_app, ["analyze-ai", "--no-ai", "--data-dir", str(data_dir)])
+    res_no_ai = runner.invoke(
+        cli_app, ["analyze-ai", "--no-ai", "--data-dir", str(data_dir)]
+    )
     assert res_no_ai.exit_code == 0
     assert "--no-ai" in res_no_ai.stdout
     assert not (data_dir / "runtime" / "bin").exists()
@@ -834,10 +892,14 @@ def test_cli_no_ai_and_endpoint_analyze(tmp_path: Path) -> None:
     # Scan one frame and run analyze-ai against mock endpoint
     scans = tmp_path / "cli_scans"
     _write_test_frame(scans / "sample.tif", seed=99)
-    res_scan = runner.invoke(cli_app, ["scan", str(scans), "--workers", "1", "--data-dir", str(data_dir)])
+    res_scan = runner.invoke(
+        cli_app, ["scan", str(scans), "--workers", "1", "--data-dir", str(data_dir)]
+    )
     assert res_scan.exit_code == 0
 
-    def responder(_n: int, prompt_text: str, _sz: tuple[int, int], _body: dict[str, Any]) -> dict[str, Any]:
+    def responder(
+        _n: int, prompt_text: str, _sz: tuple[int, int], _body: dict[str, Any]
+    ) -> dict[str, Any]:
         if "Compare panels" in prompt_text:
             return {
                 "reason": "Panel D is upright",
@@ -862,7 +924,13 @@ def test_cli_no_ai_and_endpoint_analyze(tmp_path: Path) -> None:
     with _mock_vlm_server(responder) as (port, _):
         res_ai = runner.invoke(
             cli_app,
-            ["analyze-ai", "--endpoint", f"http://127.0.0.1:{port}/v1", "--data-dir", str(data_dir)],
+            [
+                "analyze-ai",
+                "--endpoint",
+                f"http://127.0.0.1:{port}/v1",
+                "--data-dir",
+                str(data_dir),
+            ],
         )
     assert res_ai.exit_code == 0
     assert "Rotated        : 1" in res_ai.stdout
@@ -872,7 +940,9 @@ def test_web_ai_endpoints_and_no_ai_server_mode(tmp_path: Path) -> None:
     data_dir = tmp_path / "web_data"
     srv = create_server(port=0, data_dir=data_dir, no_ai=True)
     port = int(srv.server_address[1])
-    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     th.start()
     try:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -885,12 +955,22 @@ def test_web_ai_endpoints_and_no_ai_server_mode(tmp_path: Path) -> None:
         assert "manifest" in st_data
 
         # Download & analyze rejected cleanly in --no-ai mode
-        conn.request("POST", "/api/ai/download", body=b"{}", headers={"Content-Type": "application/json"})
+        conn.request(
+            "POST",
+            "/api/ai/download",
+            body=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
         r2 = conn.getresponse()
         r2.read()
         assert r2.status == 400
 
-        conn.request("POST", "/api/jobs/analyze-ai", body=b"{}", headers={"Content-Type": "application/json"})
+        conn.request(
+            "POST",
+            "/api/jobs/analyze-ai",
+            body=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
         r3 = conn.getresponse()
         r3.read()
         assert r3.status == 400
@@ -899,7 +979,13 @@ def test_web_ai_endpoints_and_no_ai_server_mode(tmp_path: Path) -> None:
         conn.request(
             "POST",
             "/api/ai/settings",
-            body=json.dumps({"model_profile": "lite", "confidence_threshold": 0.75, "setup_wizard_completed": True}).encode("utf-8"),
+            body=json.dumps(
+                {
+                    "model_profile": "lite",
+                    "confidence_threshold": 0.75,
+                    "setup_wizard_completed": True,
+                }
+            ).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         r4 = conn.getresponse()
@@ -915,7 +1001,9 @@ def test_web_ai_endpoints_and_no_ai_server_mode(tmp_path: Path) -> None:
         th.join(timeout=3.0)
 
 
-def test_fresh_db_autodetects_existing_runtime_and_model_on_disk(tmp_path: Path) -> None:
+def test_fresh_db_autodetects_existing_runtime_and_model_on_disk(
+    tmp_path: Path,
+) -> None:
     from scansieve.ai.runtime import get_runtime_status
 
     data_dir = tmp_path / "portable_data"
@@ -929,7 +1017,9 @@ def test_fresh_db_autodetects_existing_runtime_and_model_on_disk(tmp_path: Path)
     (paths.runtime_bin_dir / exe_name).write_bytes(b"binary")
     q_spec = manifest.get_model_profile("quality")
     (paths.runtime_models_dir / q_spec.model_file.filename).write_bytes(b"gguf-bytes")
-    (paths.runtime_models_dir / q_spec.mmproj_file.filename).write_bytes(b"mmproj-bytes")
+    (paths.runtime_models_dir / q_spec.mmproj_file.filename).write_bytes(
+        b"mmproj-bytes"
+    )
 
     st = get_runtime_status(paths, repo)
     assert st["installed"]["installed"] is True
@@ -939,7 +1029,9 @@ def test_fresh_db_autodetects_existing_runtime_and_model_on_disk(tmp_path: Path)
     assert st["settings"]["setup_wizard_completed"] is True
 
 
-def test_tar_runtime_archive_preserves_valid_symlinks_and_rejects_traversal(tmp_path: Path) -> None:
+def test_tar_runtime_archive_preserves_valid_symlinks_and_rejects_traversal(
+    tmp_path: Path,
+) -> None:
     """AUD-004: .tar.gz extraction preserves valid SONAME symlinks and rejects traversal links."""
     import io
     import tarfile
@@ -974,10 +1066,14 @@ def test_tar_runtime_archive_preserves_valid_symlinks_and_rejects_traversal(tmp_
         tf.addfile(evil)
 
     with pytest.raises(RuntimeError, match="Unsafe tar link target"):
-        extract_runtime_archive(bad_tar, bin_dir=tmp_path / "bin2", staging_root=tmp_path / "stage2")
+        extract_runtime_archive(
+            bad_tar, bin_dir=tmp_path / "bin2", staging_root=tmp_path / "stage2"
+        )
 
 
-def test_watchdog_respects_in_flight_requests_and_unregisters_atexit(tmp_path: Path) -> None:
+def test_watchdog_respects_in_flight_requests_and_unregisters_atexit(
+    tmp_path: Path,
+) -> None:
     """AUD-010: Idle watchdog must not kill llama-server while track_request() is active."""
     import subprocess
     import sys
@@ -1050,7 +1146,9 @@ def test_external_ai_url_validation_bounded_reads_and_masked_api_key(
         def read(self, n: int = -1) -> bytes:
             return b"x" * (MAX_VLM_RESPONSE_BYTES + 1 if n < 0 else n)
 
-    monkeypatch.setattr("scansieve.ai.analyzer._VLM_OPENER.open", lambda *_a, **_kw: _HugeResp())
+    monkeypatch.setattr(
+        "scansieve.ai.analyzer._VLM_OPENER.open", lambda *_a, **_kw: _HugeResp()
+    )
     ok_ep = VisionEndpointConfig(base_url="http://127.0.0.1:9999/v1", model_name="m")
     with pytest.raises(RuntimeError, match="exceeded maximum allowed size"):
         _post_chat_completion(
@@ -1107,7 +1205,9 @@ def test_external_ai_url_validation_bounded_reads_and_masked_api_key(
         runner.shutdown()
 
 
-def test_quartz_date_equal_month_day_3digit_year_and_manual_preservation(tmp_path: Path) -> None:
+def test_quartz_date_equal_month_day_3digit_year_and_manual_preservation(
+    tmp_path: Path,
+) -> None:
     """AUD-017: MM==DD unambiguous, 3-digit year rejected, manual dates preserved, roll_propagated source."""
     from scansieve.ai.analyzer import (
         _resolve_single_frame_date,
@@ -1197,7 +1297,9 @@ def test_quartz_date_equal_month_day_3digit_year_and_manual_preservation(tmp_pat
         vlm_notes=None,
     )
 
-    resolved = disambiguate_roll_dates(repo, {(root_id, "roll")}, confidence_threshold=0.80)
+    resolved = disambiguate_roll_dates(
+        repo, {(root_id, "roll")}, confidence_threshold=0.80
+    )
     assert resolved == 1
 
     ambig_after = repo.get_frame_detail(ambig_fid)
@@ -1213,7 +1315,9 @@ def test_quartz_date_equal_month_day_3digit_year_and_manual_preservation(tmp_pat
     assert manual_after["needs_review"] is False
 
 
-def test_vlm_batch_all_failed_marks_job_failed_with_error(tmp_path: Path, monkeypatch) -> None:
+def test_vlm_batch_all_failed_marks_job_failed_with_error(
+    tmp_path: Path, monkeypatch
+) -> None:
     """AUD-011: 100%-failed VLM batch must finish with status='failed' and error details."""
     from scansieve.ai.analyzer import analyze_catalog_vlm
     from scansieve.db.scanner import scan_root
@@ -1248,13 +1352,21 @@ def test_vlm_batch_all_failed_marks_job_failed_with_error(tmp_path: Path, monkey
 
 def test_vlm_response_models_normalize_percentage_confidence() -> None:
     """VLM models returning 0-100 confidence (e.g. 100 or '95%') must normalize to [0.0, 1.0]."""
-    from scansieve.ai.analyzer import CornerDateResponse, OrientationGridResponse, VlmFrameResponse
+    from scansieve.ai.analyzer import (
+        CornerDateResponse,
+        OrientationGridResponse,
+        VlmFrameResponse,
+    )
 
-    grid = OrientationGridResponse.model_validate({"upright_panel": " b ", "confidence": 100})
+    grid = OrientationGridResponse.model_validate(
+        {"upright_panel": " b ", "confidence": 100}
+    )
     assert grid.upright_panel == "B"
     assert grid.confidence == 1.0
 
-    grid_pct = OrientationGridResponse.model_validate({"upright_panel": "A", "confidence": "92%"})
+    grid_pct = OrientationGridResponse.model_validate(
+        {"upright_panel": "A", "confidence": "92%"}
+    )
     assert abs(grid_pct.confidence - 0.92) < 1e-6
 
     frame = VlmFrameResponse.model_validate(
@@ -1271,11 +1383,15 @@ def test_vlm_response_models_normalize_percentage_confidence() -> None:
     assert abs(frame.date_confidence - 0.85) < 1e-6
     assert frame.stamp_corner is None
 
-    corner = CornerDateResponse.model_validate({"has_date_stamp": True, "date_confidence": 100})
+    corner = CornerDateResponse.model_validate(
+        {"has_date_stamp": True, "date_confidence": 100}
+    )
     assert corner.date_confidence == 1.0
 
     # Omitted required-looking fields fall back conservatively instead of raising ValidationError
-    partial_frame = VlmFrameResponse.model_validate({"orientation_cue": "Trees upright", "is_blank_or_corrupt": False})
+    partial_frame = VlmFrameResponse.model_validate(
+        {"orientation_cue": "Trees upright", "is_blank_or_corrupt": False}
+    )
     assert partial_frame.rotation_deg == 0
     assert partial_frame.rotation_confidence == 0.0
     assert partial_frame.has_date_stamp is False
@@ -1283,7 +1399,9 @@ def test_vlm_response_models_normalize_percentage_confidence() -> None:
     assert partial_grid.upright_panel == "unclear"
 
 
-def test_vlm_orientation_disagreement_and_unclear_flag_low_rotation_confidence(tmp_path: Path) -> None:
+def test_vlm_orientation_disagreement_and_unclear_flag_low_rotation_confidence(
+    tmp_path: Path,
+) -> None:
     """Grid disagreement with < 0.90 confidence or 'unclear' flags low_rotation_confidence; >= 0.90 grid wins cleanly."""
     scans = tmp_path / "scans_uncertain"
     _write_test_frame(scans / "01_disagree_shaky.tif", seed=51)
@@ -1295,15 +1413,29 @@ def test_vlm_orientation_disagreement_and_unclear_flag_low_rotation_confidence(t
 
     call_idx = {"n": 0}
 
-    def responder(_n: int, prompt_text: str, _img_size: tuple[int, int], _body: dict[str, Any]) -> dict[str, Any]:
+    def responder(
+        _n: int, prompt_text: str, _img_size: tuple[int, int], _body: dict[str, Any]
+    ) -> dict[str, Any]:
         if "Compare panels" in prompt_text:
             if call_idx["n"] == 1:
                 # Disagrees with Pass 1 (90 -> 270) and grid confidence 0.85 (< 0.90) -> should flag review
-                return {"reason": "Panel D looks upright", "upright_panel": "D", "confidence": 0.85}
+                return {
+                    "reason": "Panel D looks upright",
+                    "upright_panel": "D",
+                    "confidence": 0.85,
+                }
             if call_idx["n"] == 2:
                 # Disagrees with Pass 1 (0 -> 90) but grid is strongly confident (0.96 >= 0.90) -> trust cleanly
-                return {"reason": "Panel B clearly upright", "upright_panel": "B", "confidence": 0.96}
-            return {"reason": "Ambiguous abstract scene", "upright_panel": "unclear", "confidence": 0.90}
+                return {
+                    "reason": "Panel B clearly upright",
+                    "upright_panel": "B",
+                    "confidence": 0.96,
+                }
+            return {
+                "reason": "Ambiguous abstract scene",
+                "upright_panel": "unclear",
+                "confidence": 0.90,
+            }
         call_idx["n"] += 1
         if call_idx["n"] == 1:
             return {
@@ -1340,7 +1472,9 @@ def test_vlm_orientation_disagreement_and_unclear_flag_low_rotation_confidence(t
 
     repo = CatalogRepository(paths.db_path)
     items, _ = repo.list_frames(per_page=10)
-    by_name = {Path(it["rel_path"]).name: repo.get_frame_detail(it["id"]) for it in items}
+    by_name = {
+        Path(it["rel_path"]).name: repo.get_frame_detail(it["id"]) for it in items
+    }
 
     shaky = by_name["01_disagree_shaky.tif"]
     assert shaky is not None
@@ -1448,7 +1582,9 @@ def test_vlm_and_roll_date_reject_stale_mid_flight_manual_edits(tmp_path: Path) 
     snap_rev = int(row["revision"])
 
     # Simulate manual edit after snapshot capture
-    repo.update_frame(fid, {"rotation_deg": 90, "date_iso": "2024-01-02", "date_source": "manual"})
+    repo.update_frame(
+        fid, {"rotation_deg": 90, "date_iso": "2024-01-02", "date_source": "manual"}
+    )
     applied_stale = repo.apply_vlm_frame_result(
         fid,
         rotation_deg=270,
@@ -1510,7 +1646,9 @@ def test_vlm_and_roll_date_reject_stale_mid_flight_manual_edits(tmp_path: Path) 
     assert after_fresh["date_source"] == "manual"
 
 
-def test_external_ai_key_isolation_redirect_guard_and_error_redaction(tmp_path: Path) -> None:
+def test_external_ai_key_isolation_redirect_guard_and_error_redaction(
+    tmp_path: Path,
+) -> None:
     """AUD-035: Never leak external_api_key to override origins, redirects, or error text."""
     import urllib.error
     import urllib.request
@@ -1531,11 +1669,15 @@ def test_external_ai_key_isolation_redirect_guard_and_error_redaction(tmp_path: 
     )
 
     # Different-origin override must NOT receive stored api_key
-    ep_other, _ = _resolve_endpoint_for_run(paths, settings, endpoint_url="https://evil.example.org/v1")
+    ep_other, _ = _resolve_endpoint_for_run(
+        paths, settings, endpoint_url="https://evil.example.org/v1"
+    )
     assert ep_other.api_key is None
 
     # Same-origin override keeps stored api_key
-    ep_same, _ = _resolve_endpoint_for_run(paths, settings, endpoint_url="https://api.example.com/v2")
+    ep_same, _ = _resolve_endpoint_for_run(
+        paths, settings, endpoint_url="https://api.example.com/v2"
+    )
     assert ep_same.api_key == "sk-super-secret-123"
 
     # Redirect handler blocks HTTPS -> HTTP downgrade and strips Authorization cross-origin
@@ -1547,12 +1689,21 @@ def test_external_ai_key_isolation_redirect_guard_and_error_redaction(tmp_path: 
         method="POST",
     )
     with pytest.raises(urllib.error.HTTPError, match="downgrade"):
-        handler.redirect_request(orig_req, None, 302, "Found", {}, "http://api.example.com/v1/chat/completions")
+        handler.redirect_request(
+            orig_req,
+            None,
+            302,
+            "Found",
+            {},
+            "http://api.example.com/v1/chat/completions",
+        )
 
     with pytest.raises(urllib.error.HTTPError, match="unsafe redirect"):
         handler.redirect_request(orig_req, None, 302, "Found", {}, "file:///etc/passwd")
 
-    redir = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://other.example.org/v1/chat")
+    redir = handler.redirect_request(
+        orig_req, None, 302, "Found", {}, "https://other.example.org/v1/chat"
+    )
     assert redir is not None
     assert "Authorization" not in redir.headers
     assert "Authorization" not in redir.unredirected_hdrs
@@ -1623,7 +1774,9 @@ def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
             info.size = 3
             tf.addfile(info, io.BytesIO(b"abc"))
     with pytest.raises(RuntimeError, match="collision"):
-        extract_runtime_archive(collide_tar, tmp_path / "collide_bin", staging_root=tmp_path / "stage_col")
+        extract_runtime_archive(
+            collide_tar, tmp_path / "collide_bin", staging_root=tmp_path / "stage_col"
+        )
 
     # 3. Zip symlink entries are skipped rather than materialized as regular files
     sym_zip = tmp_path / "sym.zip"
@@ -1657,7 +1810,10 @@ def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
                 hits["bad_cr"] += 1
                 if self.headers.get("Range") and hits["bad_cr"] == 1:
                     self.send_response(206)
-                    self.send_header("Content-Range", f"bytes 0-{len(full_data) - 1}/{len(full_data)}")
+                    self.send_header(
+                        "Content-Range",
+                        f"bytes 0-{len(full_data) - 1}/{len(full_data)}",
+                    )
                     self.send_header("Content-Length", str(len(full_data)))
                     self.end_headers()
                     self.wfile.write(full_data)
@@ -1671,13 +1827,17 @@ def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
             self.end_headers()
 
     srv = _FastLoopbackServer(("127.0.0.1", 0), FlakyHandler)
-    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     th.start()
     try:
         port = int(srv.server_address[1])
         base = f"http://127.0.0.1:{port}"
         with pytest.raises(RuntimeError, match="HTTP 404"):
-            download_file_with_resume(f"{base}/missing", tmp_path / "m.bin", max_retries=3)
+            download_file_with_resume(
+                f"{base}/missing", tmp_path / "m.bin", max_retries=3
+            )
         assert hits["missing"] == 1
 
         dest_cr = tmp_path / "cr.bin"
@@ -1710,7 +1870,9 @@ def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
     paths.ensure_dirs()
     init_schema(paths.db_path)
     repo = CatalogRepository(paths.db_path)
-    repo.set_setting(AI_SETTINGS_KEY, {"mode": "disabled", "confidence_threshold": "not-a-float"})
+    repo.set_setting(
+        AI_SETTINGS_KEY, {"mode": "disabled", "confidence_threshold": "not-a-float"}
+    )
     assert load_ai_settings(repo).mode == "disabled"
     repo.set_setting(AI_SETTINGS_KEY, {"mode": "external", "ctx_size": 999999})
     assert load_ai_settings(repo).mode == "external"
@@ -1726,7 +1888,9 @@ def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
     (fresh_paths.runtime_bin_dir / exe_name).write_bytes(b"bin")
     q_spec = manifest.get_model_profile("quality")
     (fresh_paths.runtime_models_dir / q_spec.model_file.filename).write_bytes(b"gguf")
-    (fresh_paths.runtime_models_dir / q_spec.mmproj_file.filename).write_bytes(b"mmproj")
+    (fresh_paths.runtime_models_dir / q_spec.mmproj_file.filename).write_bytes(
+        b"mmproj"
+    )
     st = get_runtime_status(fresh_paths, fresh_repo)
     assert st["settings"]["model_profile"] == "quality"
     assert fresh_repo.get_setting(AI_SETTINGS_KEY) is None
@@ -1760,7 +1924,9 @@ def test_runtime_archive_chained_symlinks_4xx_content_range_and_settings(
         lambda _url, dest, **_kw: (dest.write_bytes(b"not-a-zip"), dest)[1],
     )
     with pytest.raises(zipfile.BadZipFile):
-        download_runtime_and_model(paths=bad_arc_paths, backend="cpu", model_profile="lite")
+        download_runtime_and_model(
+            paths=bad_arc_paths, backend="cpu", model_profile="lite"
+        )
     assert not (bad_arc_paths.runtime_tmp_dir / "bad_runtime.zip").exists()
 
     # 8. Explicit backend skips host GPU probes
@@ -1792,10 +1958,14 @@ def test_llama_server_manager_races_backend_override_and_log_cleanup(
     (paths.runtime_models_dir / spec.model_file.filename).write_bytes(b"gguf")
     (paths.runtime_models_dir / spec.mmproj_file.filename).write_bytes(b"mmproj")
     (paths.runtime_dir / "installed.json").write_text(
-        json.dumps({"backend": "cuda", "model_profile": "lite", "release_tag": "b12780"}),
+        json.dumps(
+            {"backend": "cuda", "model_profile": "lite", "release_tag": "b12780"}
+        ),
         encoding="utf-8",
     )
-    mgr_cpu = LlamaServerManager(paths, backend="cpu", model_profile="lite", gpu_layers=99)
+    mgr_cpu = LlamaServerManager(
+        paths, backend="cpu", model_profile="lite", gpu_layers=99
+    )
     cmd, _env = mgr_cpu._resolve_command_and_env(18080)
     assert cmd[cmd.index("-ngl") + 1] == "0"
 
@@ -1878,7 +2048,10 @@ def test_llama_server_manager_races_backend_override_and_log_cleanup(
             mgr_restart._watchdog_stop.clear()
             mgr_restart._last_used = time.monotonic()
         mgr_restart._start_watchdog()
-        assert mgr_restart._watchdog_thread is not None and mgr_restart._watchdog_thread.is_alive()
+        assert (
+            mgr_restart._watchdog_thread is not None
+            and mgr_restart._watchdog_thread.is_alive()
+        )
         mgr_restart.stop()
         assert p.poll() is not None
 
@@ -1894,7 +2067,12 @@ def test_load_frame_working_srgb_gray_preview_icc_and_positive_recipe(
     paths = get_app_paths(tmp_path / "vlm_prep")
     paths.ensure_dirs()
     gray_src = tmp_path / "gray.tif"
-    tifffile.imwrite(gray_src, np.full((48, 64), 32000, dtype=np.uint16), photometric="minisblack", metadata=None)
+    tifffile.imwrite(
+        gray_src,
+        np.full((48, 64), 32000, dtype=np.uint16),
+        photometric="minisblack",
+        metadata=None,
+    )
 
     base_row = {
         "id": 1,
@@ -1909,7 +2087,9 @@ def test_load_frame_working_srgb_gray_preview_icc_and_positive_recipe(
         "deskew_deg": 0.0,
         "crop_confidence": 1.0,
         "is_bw": 1,
-        "recipe_json": FrameRecipe(invert_negative=False, auto_levels=False, exposure_ev=1.5).model_dump_json(),
+        "recipe_json": FrameRecipe(
+            invert_negative=False, auto_levels=False, exposure_ev=1.5
+        ).model_dump_json(),
         "icc_bytes": b"dummy-icc",
     }
     captured_icc: list[bytes | None] = []
@@ -1935,7 +2115,9 @@ def test_load_frame_working_srgb_gray_preview_icc_and_positive_recipe(
     prev_row = dict(base_row)
     prev_row["abs_path_norm"] = str(tmp_path / "missing.tif")
     prev_row["preview_rel_path"] = prev_rel
-    prev_row["recipe_json"] = FrameRecipe(invert_negative=False, auto_levels=False, exposure_ev=0.0).model_dump_json()
+    prev_row["recipe_json"] = FrameRecipe(
+        invert_negative=False, auto_levels=False, exposure_ev=0.0
+    ).model_dump_json()
     img_fb = az_mod._load_frame_working_srgb(paths, prev_row)
     assert img_fb.mode == "RGB"
     assert captured_icc[-1] is None
@@ -1993,10 +2175,3 @@ def test_vlm_date_yy_dd_mm_urlerror_no_retry_log_cap_and_post_roll_recount(
     az_mod._append_ai_log(logs_dir, "fresh line\n")
     assert (logs_dir / "ai_analysis.log.1").is_file()
     assert log_file.read_text(encoding="utf-8") == "fresh line\n"
-
-
-
-
-
-
-

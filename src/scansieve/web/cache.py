@@ -33,7 +33,9 @@ class ProxyMemoryCache:
         self._entries: OrderedDict[_CacheKey, np.ndarray] = OrderedDict()
         self._inflight: dict[_CacheKey, threading.Lock] = {}
 
-    def get_source_image(self, source_file_id: int, proxy_path: Path | None, abs_path: Path) -> np.ndarray:
+    def get_source_image(
+        self, source_file_id: int, proxy_path: Path | None, abs_path: Path
+    ) -> np.ndarray:
         """Return cached 16-bit working proxy (or load full image as fallback)."""
         is_proxy = False
         target_path: Path | None = None
@@ -44,7 +46,9 @@ class ProxyMemoryCache:
             target_path = abs_path
 
         if target_path is None:
-            raise FileNotFoundError(f"Neither proxy nor source file is accessible for source {source_file_id}")
+            raise FileNotFoundError(
+                f"Neither proxy nor source file is accessible for source {source_file_id}"
+            )
 
         try:
             st = target_path.stat()
@@ -79,13 +83,19 @@ class ProxyMemoryCache:
                     except Exception as exc:
                         if not abs_path.is_file():
                             raise
-                        logger.warning("Proxy %s failed to load (%s); falling back to source", proxy_path, exc)
+                        logger.warning(
+                            "Proxy %s failed to load (%s); falling back to source",
+                            proxy_path,
+                            exc,
+                        )
                         arr, _ = load_full_image(abs_path)
                 else:
                     arr, _ = load_full_image(abs_path)
 
                 with self._lock:
-                    for old_key in [k for k in self._entries if k[0] == source_file_id and k != key]:
+                    for old_key in [
+                        k for k in self._entries if k[0] == source_file_id and k != key
+                    ]:
                         self._entries.pop(old_key, None)
                     self._entries[key] = arr
                     self._entries.move_to_end(key)
@@ -176,7 +186,9 @@ def render_frame_jpeg(
     proxy_abs = (paths.data_dir / proxy_rel) if proxy_rel else None
     abs_path = Path(str(frame_row["abs_path_norm"]))
 
-    src_arr = cache.get_source_image(int(frame_row["source_file_id"]), proxy_abs, abs_path)
+    src_arr = cache.get_source_image(
+        int(frame_row["source_file_id"]), proxy_abs, abs_path
+    )
     f32 = _to_f32(src_arr)
 
     geom = geom_override or FrameGeometry(
@@ -204,13 +216,17 @@ def render_frame_jpeg(
     return _encode_srgb_jpeg_from_f32(out_f32, icc_bytes, quality=jpeg_quality)
 
 
-def thumb_path_for_frame(paths: AppPaths, frame_id: int, *, revision: int | None = None) -> Path:
+def thumb_path_for_frame(
+    paths: AppPaths, frame_id: int, *, revision: int | None = None
+) -> Path:
     if revision is not None:
         return paths.thumbs_dir / f"frame_{frame_id}_r{revision}.jpg"
     return paths.thumbs_dir / f"frame_{frame_id}.jpg"
 
 
-def _unlink_frame_thumbs(paths: AppPaths, frame_id: int, *, keep: Path | None = None) -> None:
+def _unlink_frame_thumbs(
+    paths: AppPaths, frame_id: int, *, keep: Path | None = None
+) -> None:
     if not paths.thumbs_dir.is_dir():
         return
     for pattern in (f"frame_{frame_id}.jpg", f"frame_{frame_id}_r*.jpg"):
@@ -243,7 +259,9 @@ def _get_thumb_state(paths: AppPaths) -> _ThumbState:
         return state
 
 
-def _get_thumb_lock(paths: AppPaths, frame_id: int) -> tuple[_ThumbState, threading.Lock]:
+def _get_thumb_lock(
+    paths: AppPaths, frame_id: int
+) -> tuple[_ThumbState, threading.Lock]:
     state = _get_thumb_state(paths)
     with _thumb_states_guard:
         lock = state.locks.get(frame_id)
@@ -253,7 +271,9 @@ def _get_thumb_lock(paths: AppPaths, frame_id: int) -> tuple[_ThumbState, thread
         return state, lock
 
 
-def invalidate_thumbnail(paths: AppPaths, frame_id: int, *, evict_state: bool = False) -> None:
+def invalidate_thumbnail(
+    paths: AppPaths, frame_id: int, *, evict_state: bool = False
+) -> None:
     state, lock = _get_thumb_lock(paths, frame_id)
     with lock:
         state.generations[frame_id] = state.generations.get(frame_id, 0) + 1
@@ -264,7 +284,9 @@ def invalidate_thumbnail(paths: AppPaths, frame_id: int, *, evict_state: bool = 
             state.generations.pop(frame_id, None)
 
 
-def invalidate_thumbnails(paths: AppPaths, frame_ids: list[int], *, evict_state: bool = False) -> None:
+def invalidate_thumbnails(
+    paths: AppPaths, frame_ids: list[int], *, evict_state: bool = False
+) -> None:
     for fid in frame_ids:
         invalidate_thumbnail(paths, fid, evict_state=evict_state)
 
