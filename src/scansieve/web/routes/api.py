@@ -799,7 +799,7 @@ class ApiRouter:
             removed = self.repo.delete_root(root_id)
             if removed is None:
                 raise LookupError(f"Root {root_id} not found")
-            invalidate_thumbnails(self.paths, removed["frame_ids"])
+            invalidate_thumbnails(self.paths, removed["frame_ids"], evict_state=True)
             previews_root = self.paths.previews_dir.resolve()
             for rel_p in removed["preview_rel_paths"]:
                 try:
@@ -808,7 +808,7 @@ class ApiRouter:
                         candidate.unlink(missing_ok=True)
                 except OSError:
                     pass
-            self.proxy_cache.clear()
+            self.proxy_cache.evict_sources(removed.get("source_file_ids", []))
             return json_response(
                 {
                     "deleted_root_id": root_id,
@@ -822,7 +822,7 @@ class ApiRouter:
             raise LookupError(f"Unknown API endpoint: {path}")
         frame_id = int(m.group(1))
         source_file_id, remaining = self.repo.delete_virtual_frame(frame_id)
-        invalidate_thumbnail(self.paths, frame_id)
+        invalidate_thumbnail(self.paths, frame_id, evict_state=True)
         invalidate_thumbnails(self.paths, [int(r["id"]) for r in remaining])
         return json_response(
             {

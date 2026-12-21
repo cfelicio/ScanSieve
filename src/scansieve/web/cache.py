@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -18,20 +19,27 @@ from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.loader import load_full_image
 from scansieve.imaging.pipeline import FrameRecipe, apply_geometry_f32, apply_recipe
 
+logger = logging.getLogger(__name__)
+
+_CacheKey = tuple[int, int, int, bool]
+
 
 class ProxyMemoryCache:
-    """Bounded thread-safe LRU cache of 16-bit working proxy arrays."""
+    """Bounded thread-safe LRU cache of 16-bit working proxy arrays with single-flight loading."""
 
     def __init__(self, max_entries: int = 10) -> None:
         self._max_entries = max(1, max_entries)
         self._lock = threading.Lock()
-        self._entries: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
+        self._entries: OrderedDict[_CacheKey, np.ndarray] = OrderedDict()
+        self._inflight: dict[_CacheKey, threading.Lock] = {}
 
     def get_source_image(self, source_file_id: int, proxy_path: Path | None, abs_path: Path) -> np.ndarray:
         """Return cached 16-bit working proxy (or load full image as fallback)."""
+        is_proxy = False
         target_path: Path | None = None
         if proxy_path is not None and proxy_path.is_file():
             target_path = proxy_path
+            is_proxy = True
         elif abs_path.is_file():
             target_path = abs_path
 
@@ -39,35 +47,69 @@ class ProxyMemoryCache:
             raise FileNotFoundError(f"Neither proxy nor source file is accessible for source {source_file_id}")
 
         try:
-            mtime_ns = int(target_path.stat().st_mtime_ns)
+            st = target_path.stat()
+            mtime_ns = int(st.st_mtime_ns)
+            file_size = int(st.st_size)
         except OSError:
             mtime_ns = 0
-        key = (source_file_id, mtime_ns)
+            file_size = 0
+        key: _CacheKey = (source_file_id, mtime_ns, file_size, is_proxy)
 
         with self._lock:
             cached = self._entries.get(key)
             if cached is not None:
                 self._entries.move_to_end(key)
                 return cached
+            load_lock = self._inflight.get(key)
+            if load_lock is None:
+                load_lock = threading.Lock()
+                self._inflight[key] = load_lock
 
-        if proxy_path is not None and target_path == proxy_path:
-            arr = load_proxy_image(proxy_path)
-        else:
-            arr, _ = load_full_image(abs_path)
+        with load_lock:
+            with self._lock:
+                cached = self._entries.get(key)
+                if cached is not None:
+                    self._entries.move_to_end(key)
+                    return cached
 
+            try:
+                if is_proxy and proxy_path is not None:
+                    try:
+                        arr = load_proxy_image(proxy_path)
+                    except Exception as exc:
+                        if not abs_path.is_file():
+                            raise
+                        logger.warning("Proxy %s failed to load (%s); falling back to source", proxy_path, exc)
+                        arr, _ = load_full_image(abs_path)
+                else:
+                    arr, _ = load_full_image(abs_path)
+
+                with self._lock:
+                    for old_key in [k for k in self._entries if k[0] == source_file_id and k != key]:
+                        self._entries.pop(old_key, None)
+                    self._entries[key] = arr
+                    self._entries.move_to_end(key)
+                    while len(self._entries) > self._max_entries:
+                        self._entries.popitem(last=False)
+                return arr
+            finally:
+                with self._lock:
+                    if self._inflight.get(key) is load_lock:
+                        self._inflight.pop(key, None)
+
+    def evict_sources(self, source_file_ids: list[int]) -> None:
+        """Evict cached proxies for specific source_file IDs without flushing other roots."""
+        drop = set(source_file_ids)
+        if not drop:
+            return
         with self._lock:
-            # Drop stale mtime entries for same source_file_id
-            for old_key in [k for k in self._entries if k[0] == source_file_id and k != key]:
-                self._entries.pop(old_key, None)
-            self._entries[key] = arr
-            self._entries.move_to_end(key)
-            while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
-        return arr
+            for k in [k for k in self._entries if k[0] in drop]:
+                self._entries.pop(k, None)
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._inflight.clear()
 
 
 def _to_f32(arr: np.ndarray) -> np.ndarray:
@@ -163,38 +205,69 @@ def render_frame_jpeg(
     return _encode_srgb_jpeg_from_f32(out_f32, icc_bytes, quality=jpeg_quality)
 
 
-def thumb_path_for_frame(paths: AppPaths, frame_id: int) -> Path:
+def thumb_path_for_frame(paths: AppPaths, frame_id: int, *, revision: int | None = None) -> Path:
+    if revision is not None:
+        return paths.thumbs_dir / f"frame_{frame_id}_r{revision}.jpg"
     return paths.thumbs_dir / f"frame_{frame_id}.jpg"
 
 
-_thumb_locks_guard = threading.Lock()
-_thumb_locks: dict[int, threading.Lock] = {}
-_thumb_generations: dict[int, int] = {}
+def _unlink_frame_thumbs(paths: AppPaths, frame_id: int, *, keep: Path | None = None) -> None:
+    if not paths.thumbs_dir.is_dir():
+        return
+    for pattern in (f"frame_{frame_id}.jpg", f"frame_{frame_id}_r*.jpg"):
+        for candidate in paths.thumbs_dir.glob(pattern):
+            if keep is not None and candidate == keep:
+                continue
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
-def _get_thumb_lock(frame_id: int) -> threading.Lock:
-    with _thumb_locks_guard:
-        lock = _thumb_locks.get(frame_id)
+class _ThumbState:
+    def __init__(self) -> None:
+        self.locks: dict[int, threading.Lock] = {}
+        self.generations: dict[int, int] = {}
+
+
+_thumb_states_guard = threading.Lock()
+_thumb_states: dict[Path, _ThumbState] = {}
+
+
+def _get_thumb_state(paths: AppPaths) -> _ThumbState:
+    key = paths.thumbs_dir.resolve()
+    with _thumb_states_guard:
+        state = _thumb_states.get(key)
+        if state is None:
+            state = _ThumbState()
+            _thumb_states[key] = state
+        return state
+
+
+def _get_thumb_lock(paths: AppPaths, frame_id: int) -> tuple[_ThumbState, threading.Lock]:
+    state = _get_thumb_state(paths)
+    with _thumb_states_guard:
+        lock = state.locks.get(frame_id)
         if lock is None:
             lock = threading.Lock()
-            _thumb_locks[frame_id] = lock
-        return lock
+            state.locks[frame_id] = lock
+        return state, lock
 
 
-def invalidate_thumbnail(paths: AppPaths, frame_id: int) -> None:
-    lock = _get_thumb_lock(frame_id)
+def invalidate_thumbnail(paths: AppPaths, frame_id: int, *, evict_state: bool = False) -> None:
+    state, lock = _get_thumb_lock(paths, frame_id)
     with lock:
-        _thumb_generations[frame_id] = _thumb_generations.get(frame_id, 0) + 1
-        path = thumb_path_for_frame(paths, frame_id)
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        state.generations[frame_id] = state.generations.get(frame_id, 0) + 1
+        _unlink_frame_thumbs(paths, frame_id)
+    if evict_state:
+        with _thumb_states_guard:
+            state.locks.pop(frame_id, None)
+            state.generations.pop(frame_id, None)
 
 
-def invalidate_thumbnails(paths: AppPaths, frame_ids: list[int]) -> None:
+def invalidate_thumbnails(paths: AppPaths, frame_ids: list[int], *, evict_state: bool = False) -> None:
     for fid in frame_ids:
-        invalidate_thumbnail(paths, fid)
+        invalidate_thumbnail(paths, fid, evict_state=evict_state)
 
 
 def get_or_build_thumbnail(
@@ -202,17 +275,18 @@ def get_or_build_thumbnail(
     cache: ProxyMemoryCache,
     frame_row: Any,
 ) -> bytes:
-    """Serve cached cropped sRGB thumbnail JPEG or build it atomically on demand."""
+    """Serve cached cropped sRGB thumbnail JPEG keyed by revision, building atomically on demand."""
     frame_id = int(frame_row["id"])
-    tpath = thumb_path_for_frame(paths, frame_id)
-    lock = _get_thumb_lock(frame_id)
+    revision = int(frame_row["revision"]) if "revision" in frame_row.keys() else None
+    tpath = thumb_path_for_frame(paths, frame_id, revision=revision)
+    state, lock = _get_thumb_lock(paths, frame_id)
     with lock:
         if tpath.is_file():
             try:
                 return tpath.read_bytes()
             except OSError:
                 pass
-        gen_before = _thumb_generations.get(frame_id, 0)
+        gen_before = state.generations.get(frame_id, 0)
 
     jpeg_bytes = render_frame_jpeg(
         paths,
@@ -224,12 +298,13 @@ def get_or_build_thumbnail(
     )
 
     with lock:
-        if _thumb_generations.get(frame_id, 0) == gen_before:
+        if state.generations.get(frame_id, 0) == gen_before:
             tpath.parent.mkdir(parents=True, exist_ok=True)
             tmp = tpath.with_name(f".{tpath.name}.{threading.get_ident()}.tmp")
             try:
                 tmp.write_bytes(jpeg_bytes)
                 tmp.replace(tpath)
+                _unlink_frame_thumbs(paths, frame_id, keep=tpath)
             finally:
                 tmp.unlink(missing_ok=True)
     return jpeg_bytes

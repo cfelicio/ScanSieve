@@ -25,6 +25,7 @@ from scansieve.db.repository import (
 )
 from scansieve.imaging.color import generate_previews
 from scansieve.imaging.loader import load_full_image
+from scansieve.web.cache import invalidate_thumbnails
 
 
 def _format_eta(seconds: float) -> str:
@@ -363,7 +364,9 @@ def scan_root(
 
             def _record_payload(payload: SourceIngestPayload) -> None:
                 nonlocal ingested, ingest_errors, first_error, processed_tasks, last_ui_update
-                repo.upsert_source_and_ensure_frame(payload)
+                source_file_id = repo.upsert_source_and_ensure_frame(payload)
+                if payload.status == "active":
+                    invalidate_thumbnails(app_paths, repo.get_source_frame_ids(source_file_id))
                 processed_tasks += 1
                 if payload.status == "active":
                     ingested += 1

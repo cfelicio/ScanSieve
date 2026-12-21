@@ -37,6 +37,7 @@ from scansieve.imaging.color import load_proxy_image, to_srgb_uint8
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.loader import load_full_image
 from scansieve.imaging.pipeline import FrameRecipe, apply_geometry_f32, apply_recipe
+from scansieve.web.cache import invalidate_thumbnail
 
 logger = logging.getLogger(__name__)
 
@@ -1415,7 +1416,7 @@ def analyze_catalog_vlm(
                     if not applied:
                         logger.info("Skipped stale VLM write for %s (frame modified mid-job)", rel_path)
                         continue
-                    (app_paths.thumbs_dir / f"frame_{fid}.jpg").unlink(missing_ok=True)
+                    invalidate_thumbnail(app_paths, fid)
                     try:
                         app_paths.logs_dir.mkdir(parents=True, exist_ok=True)
                         with (app_paths.logs_dir / "ai_analysis.log").open("a", encoding="utf-8") as lf:

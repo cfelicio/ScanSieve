@@ -185,13 +185,14 @@ class CatalogRepository:
             frame_ids = [int(r["id"]) for r in frame_rows]
             conn.execute("DELETE FROM roots WHERE id = ?", (root_id,))
 
-        return {
-            "id": int(root_row["id"]),
-            "path": str(root_row["path"]),
-            "label": str(root_row["label"] or ""),
-            "frame_ids": frame_ids,
-            "preview_rel_paths": preview_rel_paths,
-        }
+            return {
+                "id": int(root_row["id"]),
+                "path": str(root_row["path"]),
+                "label": str(root_row["label"] or ""),
+                "source_file_ids": [int(sf["id"]) for sf in sf_rows],
+                "frame_ids": frame_ids,
+                "preview_rel_paths": preview_rel_paths,
+            }
 
     def get_source_snapshots_for_root(self, root_id: int) -> dict[str, SourceFileSnapshot]:
         """Return existing source files keyed by rel_path for incremental scanning."""

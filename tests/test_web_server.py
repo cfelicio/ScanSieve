@@ -766,5 +766,63 @@ def test_cancel_vlm_job_endpoint_stops_active_analysis(
         assert st_404 == 404
 
 
+def test_thumbnail_cache_invalidates_on_revision_and_isolates_app_paths(tmp_path: Path) -> None:
+    """AUD-037: Thumbnails reflect background revision updates and isolate lock state per data_dir."""
+    from scansieve.config import get_app_paths
+    from scansieve.db.repository import CatalogRepository, FrameAnalysisPayload
+    from scansieve.db.scanner import scan_root
+    from scansieve.web.cache import ProxyMemoryCache, _get_thumb_state, get_or_build_thumbnail
+
+    scans_a = tmp_path / "scans_a"
+    scans_a.mkdir()
+    img = np.full((120, 160, 3), 20000, dtype=np.uint16)
+    img[20:100, 20:140] = (55000, 20000, 10000)
+    tifffile.imwrite(scans_a / "sample.tif", img, photometric="rgb", metadata=None)
+
+    paths_a = get_app_paths(tmp_path / "data_a")
+    paths_b = get_app_paths(tmp_path / "data_b")
+    assert _get_thumb_state(paths_a) is not _get_thumb_state(paths_b)
+
+    scan_root(scans_a, paths=paths_a, workers=1)
+    repo = CatalogRepository(paths_a.db_path)
+    fid = repo.list_frames()[0][0]["id"]
+    sf_id = repo.list_frames()[0][0]["source_file_id"]
+    cache = ProxyMemoryCache(max_entries=4)
+
+    before_row = repo.get_frame_with_source(fid)
+    thumb_before = get_or_build_thumbnail(paths_a, cache, before_row)
+
+    # Simulate background geometry updating crop/inversion (bumps revision)
+    repo.apply_geometry_analysis(
+        sf_id,
+        is_multiframe=False,
+        frames=[
+            FrameAnalysisPayload(
+                frame_index=0,
+                crop_x=0.2,
+                crop_y=0.2,
+                crop_w=0.6,
+                crop_h=0.6,
+                deskew_deg=0.0,
+                crop_confidence=0.95,
+                is_bw=True,
+                is_uninverted_neg=False,
+                recipe_json='{"invert_negative": true}',
+                needs_review=False,
+            )
+        ],
+    )
+    after_row = repo.get_frame_with_source(fid)
+    thumb_after = get_or_build_thumbnail(paths_a, cache, after_row)
+    assert thumb_after != thumb_before
+    # Old revision thumbnail file cleaned up
+    assert len(list(paths_a.thumbs_dir.glob(f"frame_{fid}*.jpg"))) == 1
+
+    # evict_sources removes only targeted source_file_id
+    cache.evict_sources([sf_id])
+    assert len(cache._entries) == 0
+
+
+
 
 
