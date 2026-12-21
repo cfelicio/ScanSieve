@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from scansieve import __version__
 from scansieve.ai.manifest import (
     MODEL_PROFILES,
     VALID_BACKENDS,
@@ -45,7 +46,7 @@ from scansieve.db.repository import CatalogRepository
 AI_SETTINGS_KEY = "ai_runtime"
 VALID_DATE_FORMATS = ("auto", "YY_MM_DD", "MM_DD_YY", "DD_MM_YY")
 _CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming chunks
-_USER_AGENT = "ScanSieve/0.1.0"
+_USER_AGENT = f"ScanSieve/{__version__}"
 
 
 def validate_http_url(url: str, *, allow_empty: bool = False) -> str:

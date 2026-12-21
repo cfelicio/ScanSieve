@@ -1626,6 +1626,15 @@ def test_external_ai_key_isolation_redirect_guard_and_error_redaction(tmp_path: 
         validate_http_url("https://api.example.com/v1\nX-Injected: 1")
 
 
+def test_download_user_agent_matches_package_version() -> None:
+    """AUD-033: Outbound AI downloads must advertise the current package version."""
+    from scansieve import __version__
+    from scansieve.ai.runtime import _USER_AGENT
+
+    assert _USER_AGENT == f"ScanSieve/{__version__}"
+
+
+
 
 
 
