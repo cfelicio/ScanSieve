@@ -31,7 +31,7 @@ from scansieve.ai.runtime import (
     load_ai_settings,
     validate_http_url,
 )
-from scansieve.config import AppPaths, get_app_paths
+from scansieve.config import AppPaths, format_duration_short, get_app_paths
 from scansieve.db.repository import CatalogRepository
 from scansieve.imaging.color import load_proxy_image, to_srgb_uint8
 from scansieve.imaging.geometry import FrameGeometry
@@ -1364,17 +1364,6 @@ def _resolve_endpoint_for_run(
     return ep, mgr
 
 
-def _format_duration_short(seconds: float) -> str:
-    total_s = max(0, int(round(seconds)))
-    mins, secs = divmod(total_s, 60)
-    hrs, mins = divmod(mins, 60)
-    if hrs > 0:
-        return f"{hrs}h {mins:02d}m"
-    if mins > 0:
-        return f"{mins}m {secs:02d}s"
-    return f"{secs}s"
-
-
 _MAX_AI_LOG_BYTES = 5 * 1024 * 1024  # 5 MiB rotation cap
 
 
@@ -1510,7 +1499,7 @@ def analyze_catalog_vlm(
                 done_so_far = idx - 1
                 if done_so_far > 0:
                     avg_s = (time.monotonic() - infer_t0) / done_so_far
-                    eta_str = _format_duration_short(avg_s * (total - done_so_far))
+                    eta_str = format_duration_short(avg_s * (total - done_so_far))
                     pre_msg = f"AI {idx}/{total} ({avg_s:.1f}s/frame, ETA ~{eta_str}): {rel_path}"
                 else:
                     pre_msg = f"AI {idx}/{total}: {rel_path}"
@@ -1584,7 +1573,7 @@ def analyze_catalog_vlm(
                 avg_s = (time.monotonic() - infer_t0) / idx
                 eta_s = avg_s * (total - idx)
                 eta_suffix = (
-                    f", ETA ~{_format_duration_short(eta_s)}" if idx < total else ""
+                    f", ETA ~{format_duration_short(eta_s)}" if idx < total else ""
                 )
                 repo.update_job(
                     job_id,

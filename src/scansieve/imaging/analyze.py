@@ -13,6 +13,7 @@ from scansieve.config import (
     cap_workers_for_memory,
     default_worker_count,
     estimate_image_worker_bytes,
+    format_duration_short,
     get_app_paths,
 )
 from scansieve.db.repository import CatalogRepository, FrameAnalysisPayload
@@ -103,17 +104,6 @@ def _analyze_source_worker(task: _GeometryTask) -> _GeometryWorkerResult:
             frames=[],
             error_message=f"{type(exc).__name__}: {exc}",
         )
-
-
-def _format_eta(seconds: float) -> str:
-    sec = max(0, int(round(seconds)))
-    if sec < 60:
-        return f"{sec}s"
-    mins, rem = divmod(sec, 60)
-    if mins < 60:
-        return f"{mins}m {rem:02d}s"
-    hours, rem_m = divmod(mins, 60)
-    return f"{hours}h {rem_m:02d}m"
 
 
 def analyze_catalog_geometry(
@@ -247,7 +237,9 @@ def analyze_catalog_geometry(
                     elapsed = max(0.001, now_m - geom_t0)
                     rate = processed / elapsed
                     remaining = max(0, total_tasks - processed)
-                    eta_str = _format_eta(remaining / rate) if rate > 0 else "-"
+                    eta_str = (
+                        format_duration_short(remaining / rate) if rate > 0 else "-"
+                    )
                     short_name = Path(src_label).name
                     repo.update_job(
                         job_id,

@@ -27,6 +27,18 @@ def default_worker_count() -> int:
     return min(cpu_fn() or 4, 16)
 
 
+def format_duration_short(seconds: float) -> str:
+    """Format a duration in seconds as compact human-readable text (e.g. '42s', '3m 05s', '1h 12m')."""
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins}m {rem:02d}s"
+    hours, rem_m = divmod(mins, 60)
+    return f"{hours}h {rem_m:02d}m"
+
+
 def get_total_system_memory_bytes() -> int:
     """Return total physical RAM in bytes, or a conservative fallback if unavailable."""
     try:

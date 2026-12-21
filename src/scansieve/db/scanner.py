@@ -16,6 +16,7 @@ from scansieve.config import (
     cap_workers_for_memory,
     default_worker_count,
     estimate_image_worker_bytes,
+    format_duration_short,
     get_app_paths,
 )
 from scansieve.db.repository import (
@@ -26,17 +27,6 @@ from scansieve.db.repository import (
 from scansieve.imaging.color import generate_previews
 from scansieve.imaging.loader import load_full_image
 from scansieve.web.cache import invalidate_thumbnails
-
-
-def _format_eta(seconds: float) -> str:
-    sec = max(0, int(round(seconds)))
-    if sec < 60:
-        return f"{sec}s"
-    mins, rem = divmod(sec, 60)
-    if mins < 60:
-        return f"{mins}m {rem:02d}s"
-    hours, rem_m = divmod(mins, 60)
-    return f"{hours}h {rem_m:02d}m"
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,7 +305,9 @@ def scan_root(
                     if now_m - last_ui_update >= 0.4:
                         last_ui_update = now_m
                         elapsed = max(0.001, now_m - check_t0)
-                        eta = _format_eta((total_discovered - idx) / (idx / elapsed))
+                        eta = format_duration_short(
+                            (total_discovered - idx) / (idx / elapsed)
+                        )
                         repo.update_job(
                             job_id,
                             completed_items=skipped_unchanged,
@@ -347,7 +339,7 @@ def scan_root(
             if now_m - last_ui_update >= 0.4:
                 last_ui_update = now_m
                 elapsed = max(0.001, now_m - check_t0)
-                eta = _format_eta((total_discovered - idx) / (idx / elapsed))
+                eta = format_duration_short((total_discovered - idx) / (idx / elapsed))
                 repo.update_job(
                     job_id,
                     completed_items=skipped_unchanged,
@@ -395,7 +387,9 @@ def scan_root(
                     elapsed = max(0.001, now_m - ingest_t0)
                     rate = processed_tasks / elapsed
                     remaining = max(0, total_tasks - processed_tasks)
-                    eta_str = _format_eta(remaining / rate) if rate > 0 else "-"
+                    eta_str = (
+                        format_duration_short(remaining / rate) if rate > 0 else "-"
+                    )
                     repo.update_job(
                         job_id,
                         completed_items=skipped_unchanged + ingested,
