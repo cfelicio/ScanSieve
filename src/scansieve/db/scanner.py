@@ -80,7 +80,7 @@ def compute_sha256_head(path: Path, num_bytes: int = 65536) -> str:
 
 
 def _preview_rel_paths(root_id: int, rel_path: str) -> tuple[str, str]:
-    key = hashlib.sha256(f"{root_id}:{rel_path}".encode("utf-8")).hexdigest()[:16]
+    key = hashlib.sha256(f"{root_id}:{rel_path}".encode()).hexdigest()[:16]
     return f"previews/{key}.jpg", f"previews/proxy/{key}.tif"
 
 

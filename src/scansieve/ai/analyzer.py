@@ -893,7 +893,7 @@ def _resolve_single_frame_date(
         )
         if is_valid_calendar_date(norm_parsed_y, parsed_month, parsed_day):
             tentative = dt.date(int(norm_parsed_y), int(parsed_month), int(parsed_day))  # type: ignore[arg-type]
-            for fmt, cand in candidates.items():
+            for cand in candidates.values():
                 if cand == tentative:
                     return tentative.isoformat(), True, None
         first_date = next(iter(candidates.values()))
@@ -1134,7 +1134,7 @@ def disambiguate_roll_dates(
         by_folder.setdefault((int(row["root_id"]), folder), []).append(row)
 
     resolved_count = 0
-    for _key, folder_rows in by_folder.items():
+    for folder_rows in by_folder.values():
         # Step 1: Identify unambiguous formats proven by frames in this folder
         format_votes: Counter[str] = Counter()
         for row in folder_rows:

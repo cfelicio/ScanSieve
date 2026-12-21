@@ -161,44 +161,40 @@ def _build_worker_tasks(
     profile_json: str,
     use_exiftool: bool,
 ) -> list[_ExportWorkerTask]:
-    tasks: list[_ExportWorkerTask] = []
-    for r in rows:
-        tasks.append(
-            _ExportWorkerTask(
-                export_item_id=int(r["export_item_id"]),
-                frame_id=int(r["frame_id"]),
-                source_path=Path(str(r["abs_path_norm"])),
-                rel_path=str(r["rel_path"]),
-                frame_index=int(r["frame_index"]),
-                frame_count=int(r.get("frame_count") or 1),
-                is_multiframe=bool(r["is_multiframe"]),
-                crop_x=float(r["crop_x"]),
-                crop_y=float(r["crop_y"]),
-                crop_w=float(r["crop_w"]),
-                crop_h=float(r["crop_h"]),
-                deskew_deg=float(r["deskew_deg"]),
-                crop_confidence=float(r["crop_confidence"]),
-                rotation_deg=int(r["rotation_deg"]),
-                is_bw=bool(r["is_bw"]),
-                recipe_json=str(r["recipe_json"] or "{}"),
-                date_iso=str(r["date_iso"]) if r["date_iso"] else None,
-                scan_datetime=str(r["scan_datetime"]) if r["scan_datetime"] else None,
-                scanner_make=str(r["scanner_make"]) if r["scanner_make"] else None,
-                scanner_model=str(r["scanner_model"]) if r["scanner_model"] else None,
-                scanner_software=str(r["scanner_software"])
-                if r["scanner_software"]
-                else None,
-                dpi_x=float(r["dpi_x"]) if r["dpi_x"] is not None else None,
-                dpi_y=float(r["dpi_y"]) if r["dpi_y"] is not None else None,
-                profile_json=profile_json,
-                master_dest=Path(str(r["master_path"])) if r["master_path"] else None,
-                viewing_dest=Path(str(r["viewing_path"]))
-                if r["viewing_path"]
-                else None,
-                use_exiftool=use_exiftool,
-            )
+    return [
+        _ExportWorkerTask(
+            export_item_id=int(r["export_item_id"]),
+            frame_id=int(r["frame_id"]),
+            source_path=Path(str(r["abs_path_norm"])),
+            rel_path=str(r["rel_path"]),
+            frame_index=int(r["frame_index"]),
+            frame_count=int(r.get("frame_count") or 1),
+            is_multiframe=bool(r["is_multiframe"]),
+            crop_x=float(r["crop_x"]),
+            crop_y=float(r["crop_y"]),
+            crop_w=float(r["crop_w"]),
+            crop_h=float(r["crop_h"]),
+            deskew_deg=float(r["deskew_deg"]),
+            crop_confidence=float(r["crop_confidence"]),
+            rotation_deg=int(r["rotation_deg"]),
+            is_bw=bool(r["is_bw"]),
+            recipe_json=str(r["recipe_json"] or "{}"),
+            date_iso=str(r["date_iso"]) if r["date_iso"] else None,
+            scan_datetime=str(r["scan_datetime"]) if r["scan_datetime"] else None,
+            scanner_make=str(r["scanner_make"]) if r["scanner_make"] else None,
+            scanner_model=str(r["scanner_model"]) if r["scanner_model"] else None,
+            scanner_software=str(r["scanner_software"])
+            if r["scanner_software"]
+            else None,
+            dpi_x=float(r["dpi_x"]) if r["dpi_x"] is not None else None,
+            dpi_y=float(r["dpi_y"]) if r["dpi_y"] is not None else None,
+            profile_json=profile_json,
+            master_dest=Path(str(r["master_path"])) if r["master_path"] else None,
+            viewing_dest=Path(str(r["viewing_path"])) if r["viewing_path"] else None,
+            use_exiftool=use_exiftool,
         )
-    return tasks
+        for r in rows
+    ]
 
 
 def preview_export_paths(

@@ -83,7 +83,7 @@ where = ["src"]
 scansieve = ["web/static/*.html", "web/static/*.js", "web/static/*.css"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "B", "UP", "PERF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
