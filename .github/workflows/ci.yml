@@ -30,7 +30,13 @@ jobs:
       - name: Install ScanSieve with test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[test]"
+          python -m pip install -c constraints.txt -e ".[test]"
+
+      - name: Audit installed dependencies (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python -m pip install pip-audit
+          pip-audit --skip-editable
 
       - name: Lint with ruff
         run: ruff check src tests

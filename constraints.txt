@@ -1,0 +1,31 @@
+# ScanSieve tested dependency constraints (pip install -c constraints.txt -e ".[test]")
+# Note: Generated from a Windows Python 3.14.10 environment; platform-specific deps are marked.
+altgraph==0.17.5
+annotated-doc==0.0.7
+annotated-types==0.8.0
+colorama==0.4.6 ; sys_platform == "win32"
+imagecodecs==2026.11.11
+iniconfig==2.3.1
+markdown-it-py==4.3.0
+mdurl==0.1.2
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+packaging==26.4
+pefile==2024.8.26 ; sys_platform == "win32"
+pillow==13.0.0
+pluggy==1.7.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+pytest==9.2.0
+pywin32-ctypes==0.2.3 ; sys_platform == "win32"
+rich==15.0.0
+ruff==0.17.6
+setuptools==84.2.1
+shellingham==1.5.4
+tifffile==2026.11.16
+typer==0.29.3
+typing-inspection==0.4.5
+typing_extensions==4.16.0
