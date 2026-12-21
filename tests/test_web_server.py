@@ -897,6 +897,56 @@ def test_http_framing_rest_validation_and_fs_guards(tmp_path: Path) -> None:
         create_directory(tmp_path, "bad\nname")
 
 
+def test_job_runner_rejects_non_vlm_cancel_submit_after_shutdown_and_preserves_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-036: Active non-VLM jobs return 409 on cancel; submit after shutdown leaves no orphan rows."""
+    import threading
+    from scansieve.config import get_app_paths
+    from scansieve.db.repository import CatalogRepository
+    from scansieve.web.jobs import BackgroundJobRunner
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _slow_geom(**kwargs):
+        repo = CatalogRepository(kwargs["paths"].db_path)
+        repo.update_job(kwargs["job_id"], status="running", total_items=5, completed_items=3, failed_items=0)
+        entered.set()
+        release.wait(timeout=3.0)
+        raise RuntimeError("boom after progress")
+
+    monkeypatch.setattr("scansieve.web.jobs.analyze_catalog_geometry", _slow_geom)
+
+    paths = get_app_paths(tmp_path / "jobs_data")
+    repo = CatalogRepository(paths.db_path)
+    runner = BackgroundJobRunner(paths, repo, no_ai=True)
+    job_id = runner.submit_geometry_analysis()
+    assert entered.wait(timeout=3.0)
+
+    # Active geometry job has no cancel hook -> must raise JobNotCancellableError (409 via API)
+    from scansieve.web.jobs import JobNotCancellableError
+
+    with pytest.raises(JobNotCancellableError):
+        runner.cancel_job(job_id)
+
+    release.set()
+    runner.shutdown()
+
+    # Partial progress (3 completed) must be preserved on failure
+    after = repo.get_job(job_id)
+    assert after is not None
+    assert after["status"] == "failed"
+    assert after["completed_items"] == 3
+
+    # Submit after shutdown must raise without creating orphaned queued rows
+    count_before = len(repo.list_jobs(limit=20))
+    with pytest.raises(RuntimeError, match="shutting down"):
+        runner.submit_geometry_analysis()
+    assert len(repo.list_jobs(limit=20)) == count_before
+
+
+
 
 
 

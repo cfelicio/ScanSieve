@@ -44,7 +44,7 @@ from scansieve.web.cache import (
     render_frame_jpeg,
 )
 from scansieve.web.fs import create_directory, filesystem_roots, list_directory
-from scansieve.web.jobs import BackgroundJobRunner
+from scansieve.web.jobs import BackgroundJobRunner, JobNotCancellableError
 
 _RE_ROOT_ID = re.compile(r"^/api/roots/(\d+)$")
 _RE_ROOT_RESCAN = re.compile(r"^/api/roots/(\d+)/rescan$")
@@ -210,6 +210,8 @@ class ApiRouter:
             return error_response(f"Method {method} not allowed", HTTPStatus.METHOD_NOT_ALLOWED)
         except LookupError as exc:
             return error_response(str(exc), HTTPStatus.NOT_FOUND)
+        except JobNotCancellableError as exc:
+            return error_response(str(exc), HTTPStatus.CONFLICT)
         except (ValueError, TypeError, ValidationError) as exc:
             return error_response(str(exc), HTTPStatus.BAD_REQUEST)
         except FileNotFoundError as exc:
