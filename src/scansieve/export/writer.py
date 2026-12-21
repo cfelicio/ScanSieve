@@ -134,9 +134,10 @@ def _stage_archival_master_tiff(
             resolutionunit=resolution_unit,
             extratags=extra_tags,
         )
-        append_tiff_exif_ifd(tmp, meta)
         if exiftool_bin:
             apply_exiftool_metadata(tmp, meta, exiftool_bin)
+        else:
+            append_tiff_exif_ifd(tmp, meta)
         return tmp, tmp.stat().st_size
     except Exception:
         if tmp.exists():

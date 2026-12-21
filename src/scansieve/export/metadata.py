@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import html
+import logging
+import os
 import re
 import shutil
 import struct
@@ -13,6 +15,8 @@ from pathlib import Path
 from PIL import Image
 
 from scansieve import __version__
+
+logger = logging.getLogger(__name__)
 
 _FULL_ISO_DATE_RE = re.compile(
     r"^\s*(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(\d{2}):(\d{2}):(\d{2}))?\s*$"
@@ -181,7 +185,7 @@ def build_pillow_exif_bytes(meta: FrameExportMetadata) -> bytes:
 
 
 def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
-    """Pure-Python classic little-endian TIFF ExifIFD appender (Tag 34665)."""
+    """Append a classic little-endian TIFF ExifIFD (Tag 34665) in-place without reading the whole file."""
     photo_dt_exif = format_exif_datetime(meta.date_iso, default_time="12:00:00")
     scan_dt_exif = format_exif_datetime(meta.scan_datetime, default_time="12:00:00")
     prov = build_provenance_comment(meta)
@@ -200,67 +204,88 @@ def append_tiff_exif_ifd(tiff_path: Path, meta: FrameExportMetadata) -> bool:
     if not exif_entries:
         return False
 
-    raw = bytearray(tiff_path.read_bytes())
-    # Only patch classic little-endian TIFF (standard output of tifffile.imwrite)
-    if len(raw) < 16 or raw[:4] != b"II\x2a\x00":
-        return False
+    with tiff_path.open("r+b") as fh:
+        file_size = fh.seek(0, os.SEEK_END)
+        if file_size < 16:
+            return False
+        if file_size > 0xFFFF0000:
+            logger.warning("Skipping classic TIFF ExifIFD append on >4 GiB file: %s", tiff_path.name)
+            return False
 
-    ifd0_off = struct.unpack_from("<I", raw, 4)[0]
-    if ifd0_off + 2 > len(raw):
-        return False
-    entry_count = struct.unpack_from("<H", raw, ifd0_off)[0]
-    ifd0_end = ifd0_off + 2 + entry_count * 12 + 4
-    if ifd0_end > len(raw):
-        return False
+        fh.seek(0)
+        header = fh.read(8)
+        if header[:4] != b"II\x2a\x00":
+            logger.warning("Skipping classic LE TIFF ExifIFD append on non-classic header: %s", tiff_path.name)
+            return False
 
-    existing_entries: list[tuple[int, bytes]] = []
-    for i in range(entry_count):
-        e = bytes(raw[ifd0_off + 2 + i * 12 : ifd0_off + 2 + (i + 1) * 12])
-        tag_id = struct.unpack_from("<H", e, 0)[0]
-        if tag_id != _EXIF_IFD_TAG:
-            existing_entries.append((tag_id, e))
-    next_ifd = struct.unpack_from("<I", raw, ifd0_off + 2 + entry_count * 12)[0]
+        ifd0_off = struct.unpack_from("<I", header, 4)[0]
+        if ifd0_off + 2 > file_size:
+            return False
+        fh.seek(ifd0_off)
+        count_bytes = fh.read(2)
+        if len(count_bytes) != 2:
+            return False
+        entry_count = struct.unpack("<H", count_bytes)[0]
+        ifd0_body_len = entry_count * 12 + 4
+        if ifd0_off + 2 + ifd0_body_len > file_size:
+            return False
+        ifd0_body = fh.read(ifd0_body_len)
+        if len(ifd0_body) != ifd0_body_len:
+            return False
 
-    # Guard against exceeding 32-bit classic TIFF offsets
-    if len(raw) > 0xFFFF0000:
-        return False
+        existing_entries: list[tuple[int, bytes]] = []
+        for i in range(entry_count):
+            e = ifd0_body[i * 12 : (i + 1) * 12]
+            tag_id = struct.unpack_from("<H", e, 0)[0]
+            if tag_id != _EXIF_IFD_TAG:
+                existing_entries.append((tag_id, e))
+        next_ifd = struct.unpack_from("<I", ifd0_body, entry_count * 12)[0]
 
-    if len(raw) % 2:
-        raw.append(0)
-    exif_ifd_off = len(raw)
-    exif_entries.sort(key=lambda item: item[0])
-    val_cursor = exif_ifd_off + 2 + len(exif_entries) * 12 + 4
+        tail_buf = bytearray()
+        cursor = file_size
+        if cursor % 2:
+            tail_buf.append(0)
+            cursor += 1
+        exif_ifd_off = cursor
+        exif_entries.sort(key=lambda item: item[0])
+        val_cursor = exif_ifd_off + 2 + len(exif_entries) * 12 + 4
 
-    exif_block = bytearray(struct.pack("<H", len(exif_entries)))
-    exif_values = bytearray()
-    for tag_id, field_type, count, payload in exif_entries:
-        if len(payload) <= 4:
-            padded4 = payload.ljust(4, b"\x00")
-            exif_block.extend(struct.pack("<HHI", tag_id, field_type, count) + padded4)
-        else:
-            exif_block.extend(
-                struct.pack("<HHII", tag_id, field_type, count, val_cursor + len(exif_values))
-            )
-            exif_values.extend(payload)
-            if len(exif_values) % 2:
-                exif_values.append(0)
-    exif_block.extend(struct.pack("<I", 0))
-    raw.extend(exif_block)
-    raw.extend(exif_values)
+        exif_block = bytearray(struct.pack("<H", len(exif_entries)))
+        exif_values = bytearray()
+        for tag_id, field_type, count, payload in exif_entries:
+            if len(payload) <= 4:
+                padded4 = payload.ljust(4, b"\x00")
+                exif_block.extend(struct.pack("<HHI", tag_id, field_type, count) + padded4)
+            else:
+                exif_block.extend(
+                    struct.pack("<HHII", tag_id, field_type, count, val_cursor + len(exif_values))
+                )
+                exif_values.extend(payload)
+                if len(exif_values) % 2:
+                    exif_values.append(0)
+        exif_block.extend(struct.pack("<I", 0))
+        tail_buf.extend(exif_block)
+        tail_buf.extend(exif_values)
 
-    if len(raw) % 2:
-        raw.append(0)
-    new_ifd0_off = len(raw)
-    existing_entries.append((_EXIF_IFD_TAG, struct.pack("<HHII", _EXIF_IFD_TAG, 4, 1, exif_ifd_off)))
-    existing_entries.sort(key=lambda item: item[0])
+        if (file_size + len(tail_buf)) % 2:
+            tail_buf.append(0)
+        new_ifd0_off = file_size + len(tail_buf)
+        if new_ifd0_off > 0xFFFF0000:
+            logger.warning("Skipping ExifIFD append; offset exceeds 32-bit classic TIFF limit: %s", tiff_path.name)
+            return False
 
-    raw.extend(struct.pack("<H", len(existing_entries)))
-    for _, entry_bytes in existing_entries:
-        raw.extend(entry_bytes)
-    raw.extend(struct.pack("<I", next_ifd))
-    struct.pack_into("<I", raw, 4, new_ifd0_off)
+        existing_entries.append((_EXIF_IFD_TAG, struct.pack("<HHII", _EXIF_IFD_TAG, 4, 1, exif_ifd_off)))
+        existing_entries.sort(key=lambda item: item[0])
 
-    tiff_path.write_bytes(bytes(raw))
+        tail_buf.extend(struct.pack("<H", len(existing_entries)))
+        for _, entry_bytes in existing_entries:
+            tail_buf.extend(entry_bytes)
+        tail_buf.extend(struct.pack("<I", next_ifd))
+
+        fh.seek(0, os.SEEK_END)
+        fh.write(tail_buf)
+        fh.seek(4)
+        fh.write(struct.pack("<I", new_ifd0_off))
     return True
 
 
