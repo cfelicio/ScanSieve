@@ -699,8 +699,9 @@ select {
 .batch-bar {
   position: fixed;
   bottom: 1.231rem;
-  left: 50%;
+  left: calc(50% + 9.385rem);
   transform: translateX(-50%);
+  max-width: calc(100vw - 21rem);
   background: #222222;
   border: 1px solid var(--border-strong);
   border-radius: 0.615rem;
@@ -827,6 +828,7 @@ select {
   width: 100%;
   height: 100%;
   display: block;
+  touch-action: none;
 }
 
 .canvas-badge {
@@ -1050,6 +1052,9 @@ select {
 .modal-card {
   width: 32.308rem;
   max-width: calc(100vw - 2.462rem);
+  max-height: calc(100vh - 2.462rem);
+  display: flex;
+  flex-direction: column;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: 0.615rem;
@@ -1078,6 +1083,8 @@ select {
   display: flex;
   flex-direction: column;
   gap: 0.615rem;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .field-label {
@@ -1171,8 +1178,12 @@ kbd {
 
 .ai-form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.769rem;
+}
+
+.ai-form-grid > * {
+  min-width: 0;
 }
 
 .full-width {
@@ -1242,8 +1253,12 @@ kbd {
 
 .export-viewing-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.615rem;
+}
+
+.export-viewing-grid > * {
+  min-width: 0;
 }
 
 .export-templates-grid {

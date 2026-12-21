@@ -32,7 +32,7 @@
 
       <div class="topbar-right">
         <button id="btnAddRoot" class="btn btn-secondary" type="button">+ Add Folder</button>
-        <button id="btnAnalyzeGeom" class="btn btn-ghost" type="button" title="Detect film borders, deskew tilt, multi-frame splits, B&amp;W &amp; negatives">Analyze Geometry</button>
+        <button id="btnAnalyzeGeom" class="btn btn-secondary" type="button" title="Detect film borders, deskew tilt, multi-frame splits, B&amp;W &amp; negatives">Analyze Geometry</button>
         <button id="btnAnalyzeAi" class="btn btn-secondary" type="button" title="Run local Vision-Language Model for upright orientation &amp; quartz date OCR">Analyze AI</button>
         <button id="btnAiSettings" class="btn btn-secondary" type="button" title="Settings &amp; Local AI Runtime">Settings / AI</button>
         <button id="btnOpenExport" class="btn btn-primary" type="button" title="Export 16-bit masters &amp; viewing copies">Export</button>
@@ -151,7 +151,7 @@
               <div class="toolbar-group">
                 <label class="inline-slider-label" for="deskewSlider">
                   Deskew <span id="deskewVal">0.0°</span>
-                  <input id="deskewSlider" type="range" min="-5.0" max="5.0" step="0.1" value="0" />
+                  <input id="deskewSlider" type="range" min="-15.0" max="15.0" step="0.1" value="0" />
                 </label>
                 <button id="btnResetDeskew" class="btn btn-ghost btn-sm" type="button">0°</button>
                 <label class="inline-slider-label" for="selCropAspect" title="Preserve crop aspect ratio while resizing (or switch to Freeform)">
@@ -379,6 +379,7 @@
         <button class="btn btn-ghost btn-xs modal-close" type="button" data-close="shortcutsModal">&times;</button>
       </div>
       <div class="modal-body shortcuts-grid">
+        <div><kbd>Enter</kbd></div><div>Open Inspector (from Grid)</div>
         <div><kbd>&larr;</kbd> / <kbd>&rarr;</kbd></div><div>Previous / Next frame</div>
         <div><kbd>A</kbd></div><div>Approve frame &amp; advance</div>
         <div><kbd>X</kbd></div><div>Reject frame</div>
