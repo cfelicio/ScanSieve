@@ -94,15 +94,20 @@ export class ReviewCanvasController {
 
   async loadCompareImages(beforeUrl, afterUrl) {
     const reqSeq = (this._compareSeq = (this._compareSeq || 0) + 1);
+    this._afterSeq = (this._afterSeq || 0) + 1;
     try {
       const [bBmp, aBmp] = await Promise.all([
         this._fetchBitmap(beforeUrl, "_beforeAbort"),
-        this._fetchBitmap(afterUrl, "_afterAbort"),
+        this._fetchBitmap(afterUrl, "_compareAfterAbort"),
       ]);
       if (reqSeq !== this._compareSeq || !bBmp || !aBmp) {
         if (bBmp && bBmp.close) bBmp.close();
         if (aBmp && aBmp.close) aBmp.close();
         return;
+      }
+      if (this._afterAbort) {
+        this._afterAbort.abort();
+        this._afterAbort = null;
       }
       if (this.beforeBitmap && this.beforeBitmap.close) this.beforeBitmap.close();
       if (this.afterBitmap && this.afterBitmap.close) this.afterBitmap.close();
@@ -117,9 +122,13 @@ export class ReviewCanvasController {
   }
 
   async updateAfterImage(afterUrl) {
+    const reqSeq = (this._afterSeq = (this._afterSeq || 0) + 1);
     try {
       const aBmp = await this._fetchBitmap(afterUrl, "_afterAbort");
-      if (!aBmp) return;
+      if (!aBmp || reqSeq !== this._afterSeq) {
+        if (aBmp && aBmp.close) aBmp.close();
+        return;
+      }
       if (this.afterBitmap && this.afterBitmap.close) this.afterBitmap.close();
       this.afterBitmap = aBmp;
       this.draw();

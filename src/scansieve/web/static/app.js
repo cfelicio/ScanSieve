@@ -434,9 +434,10 @@ function updateBatchBar() {
   el.btnBatchApplyRecipe.disabled = !hasRecipeSource || count === 0;
 }
 
-function switchView(view) {
+async function switchView(view) {
   if (view !== "inspector") {
-    flushPendingRecipeSave();
+    openInspectorSeq += 1;
+    await flushPendingRecipeSave();
   }
   state.view = view;
   el.btnViewGrid.classList.toggle("active", view === "grid");
@@ -458,7 +459,7 @@ function switchView(view) {
 }
 
 async function openInspector(frameId) {
-  flushPendingRecipeSave();
+  await flushPendingRecipeSave();
   const reqSeq = ++openInspectorSeq;
   state.activeFrameId = frameId;
   state.view = "inspector";
@@ -630,25 +631,31 @@ const previewRecipeDebounced = debounce(() => {
 }, 90);
 
 let pendingRecipeSave = null;
+const recipeSaveSeqByFrame = new Map();
 
 async function commitRecipeSave(frameId, payload) {
+  const seq = (recipeSaveSeqByFrame.get(frameId) || 0) + 1;
+  recipeSaveSeqByFrame.set(frameId, seq);
   try {
     const updated = await api.patchFrame(frameId, payload);
+    if (recipeSaveSeqByFrame.get(frameId) !== seq) return;
     if (state.activeFrameId === updated.id) {
       state.activeFrame = updated;
     }
     syncListFrame(updated);
   } catch (err) {
-    showToast(`Failed saving tone: ${err.message}`);
+    if (recipeSaveSeqByFrame.get(frameId) === seq) {
+      showToast(`Failed saving tone: ${err.message}`);
+    }
   }
 }
 
 function flushPendingRecipeSave() {
-  if (!pendingRecipeSave) return;
+  if (!pendingRecipeSave) return Promise.resolve();
   const { timerId, frameId, payload } = pendingRecipeSave;
   clearTimeout(timerId);
   pendingRecipeSave = null;
-  commitRecipeSave(frameId, payload);
+  return commitRecipeSave(frameId, payload);
 }
 
 function saveRecipeDebounced() {
@@ -678,7 +685,8 @@ function syncListFrame(updated) {
 
 async function rotateActiveFrame(deltaDeg) {
   if (!state.activeFrame) return;
-  flushPendingRecipeSave();
+  await flushPendingRecipeSave();
+  if (!state.activeFrame) return;
   const targetFrameId = state.activeFrame.id;
   const nextRot = ((state.activeFrame.rotation_deg + deltaDeg) % 360 + 360) % 360;
   try {
@@ -701,7 +709,8 @@ async function rotateActiveFrame(deltaDeg) {
 
 async function setActiveStatus(status, advance = false) {
   if (!state.activeFrame) return;
-  flushPendingRecipeSave();
+  await flushPendingRecipeSave();
+  if (!state.activeFrame) return;
   const targetFrameId = state.activeFrame.id;
   try {
     const payload = { status };
@@ -883,7 +892,8 @@ async function pollJobs() {
     }
     state.lastActiveJobIds = nowActiveIds;
     if (anyFinished) {
-      await Promise.all([refreshRoots(), refreshFrames(), refreshAiStatus()]);
+      const aiModalOpen = !el.aiSettingsModal.classList.contains("hidden");
+      await Promise.all([refreshRoots(), refreshFrames(), refreshAiStatus(aiModalOpen)]);
       if (!el.exportModal.classList.contains("hidden")) {
         await refreshExportRuns();
       }
@@ -1080,6 +1090,9 @@ function closeModal(id) {
   if (node) node.classList.add("hidden");
   const idx = openModalStack.indexOf(id);
   if (idx >= 0) openModalStack.splice(idx, 1);
+  if (id === "confirmModal") {
+    state.pendingConfirmCallback = null;
+  }
 }
 
 function getTopmostOpenModalId() {
@@ -1212,7 +1225,7 @@ function openConfirmDialog({ title, body, confirmLabel = "Continue", onConfirm }
   openModal("confirmModal");
 }
 
-async function refreshAiStatus() {
+async function refreshAiStatus(preserveForm = false) {
   el.aiSettingsError.classList.add("hidden");
   try {
     const st = await api.fetchAiStatus();
@@ -1248,15 +1261,17 @@ async function refreshAiStatus() {
         `Download managed llama-server + selected VLM into data/runtime/ or toggle External Endpoint.${onDisk}`;
     }
 
-    el.chkAiDisabled.checked = st.effective_mode === "disabled";
-    el.chkAiExternalMode.checked = cfg.mode === "external";
-    el.selAiBackend.value = cfg.backend || "auto";
-    el.selAiModelProfile.value = cfg.model_profile || "default";
-    el.inpAiEndpointUrl.value = cfg.external_base_url || "";
-    el.inpAiExternalModel.value = cfg.external_model || "";
-    el.inpAiThreshold.value = String(cfg.confidence_threshold ?? 0.80);
-    el.selAiDateFormat.value = cfg.date_format || "auto";
-    el.chkAiCornerZoom.checked = cfg.corner_zoom !== false;
+    if (!preserveForm) {
+      el.chkAiDisabled.checked = st.effective_mode === "disabled";
+      el.chkAiExternalMode.checked = cfg.mode === "external";
+      el.selAiBackend.value = cfg.backend || "auto";
+      el.selAiModelProfile.value = cfg.model_profile || "default";
+      el.inpAiEndpointUrl.value = cfg.external_base_url || "";
+      el.inpAiExternalModel.value = cfg.external_model || "";
+      el.inpAiThreshold.value = String(cfg.confidence_threshold ?? 0.80);
+      el.selAiDateFormat.value = cfg.date_format || "auto";
+      el.chkAiCornerZoom.checked = cfg.corner_zoom !== false;
+    }
 
     const unanalyzed = st.unanalyzed_count ?? 0;
     el.btnAiRunAnalysis.textContent = unanalyzed > 0
@@ -1345,7 +1360,11 @@ function readExportPayload() {
   };
 }
 
+let exportPreviewSeq = 0;
+let exportFailedSeq = 0;
+
 async function refreshExportPreview() {
+  const reqSeq = ++exportPreviewSeq;
   el.exportError.classList.add("hidden");
   const payload = readExportPayload();
   if (!payload.destination_path) {
@@ -1355,6 +1374,7 @@ async function refreshExportPreview() {
   }
   try {
     const res = await api.previewExport({ ...payload, limit: 5 });
+    if (reqSeq !== exportPreviewSeq) return;
     const offlineSuffix = res.skipped_offline_count > 0 ? ` (${res.skipped_offline_count} offline skipped)` : "";
     el.exportPreviewCount.textContent = `${res.total_frames} frame(s)${offlineSuffix}`;
     if (!res.samples || res.samples.length === 0) {
@@ -1374,6 +1394,7 @@ async function refreshExportPreview() {
     }
     el.exportPreviewList.textContent = lines.join("\n");
   } catch (err) {
+    if (reqSeq !== exportPreviewSeq) return;
     el.exportPreviewCount.textContent = "0 frames";
     el.exportPreviewList.textContent = err.message;
   }
@@ -1382,8 +1403,10 @@ async function refreshExportPreview() {
 const refreshExportPreviewDebounced = debounce(refreshExportPreview, 200);
 
 async function inspectFailedExportRun(runId) {
+  const reqSeq = ++exportFailedSeq;
   try {
     const detail = await api.fetchExportRunDetail(runId, "failed");
+    if (reqSeq !== exportFailedSeq) return;
     const items = detail.items || [];
     if (items.length > 0) {
       activeRetryRunId = runId;
@@ -1399,7 +1422,7 @@ async function inspectFailedExportRun(runId) {
       el.exportFailedList.classList.add("hidden");
     }
   } catch {
-    el.exportFailedList.classList.add("hidden");
+    if (reqSeq === exportFailedSeq) el.exportFailedList.classList.add("hidden");
   }
 }
 
@@ -1412,9 +1435,11 @@ async function refreshExportRuns() {
 
     el.exportRunsList.innerHTML = "";
     let firstFailedRunId = null;
+    let selectedStillFailed = false;
     for (const run of runs) {
-      if (firstFailedRunId === null && run.failed_items > 0) {
-        firstFailedRunId = run.id;
+      if (run.failed_items > 0) {
+        if (firstFailedRunId === null) firstFailedRunId = run.id;
+        if (activeRetryRunId === run.id) selectedStillFailed = true;
       }
       const row = document.createElement("div");
       row.className = "export-run-row";
@@ -1426,8 +1451,9 @@ async function refreshExportRuns() {
       row.addEventListener("click", () => inspectFailedExportRun(run.id));
       el.exportRunsList.appendChild(row);
     }
-    if (firstFailedRunId !== null) {
-      await inspectFailedExportRun(firstFailedRunId);
+    const targetFailedId = selectedStillFailed ? activeRetryRunId : firstFailedRunId;
+    if (targetFailedId !== null) {
+      await inspectFailedExportRun(targetFailedId);
     } else {
       activeRetryRunId = null;
       el.btnRetryExportRun.classList.add("hidden");
@@ -1786,6 +1812,7 @@ function bindEvents() {
       submitNewExportFolder();
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       el.fbNewFolderRow.classList.add("hidden");
     }
   });
@@ -2001,7 +2028,13 @@ function bindEvents() {
   }
   for (const modal of document.querySelectorAll(".modal-backdrop")) {
     modal.addEventListener("click", (e) => {
-      if (e.target === modal) modal.classList.add("hidden");
+      if (e.target === modal) {
+        if (modal.id === "setupWizardModal") {
+          dismissWizard();
+        } else {
+          closeModal(modal.id);
+        }
+      }
     });
   }
   el.btnHelp.addEventListener("click", () => openModal("shortcutsModal"));
@@ -2204,14 +2237,20 @@ function bindEvents() {
   el.btnReject.addEventListener("click", () => setActiveStatus("rejected", false));
   el.btnClearReview.addEventListener("click", async () => {
     if (!state.activeFrame) return;
+    await flushPendingRecipeSave();
+    if (!state.activeFrame) return;
     const targetId = state.activeFrame.id;
-    const updated = await api.patchFrame(targetId, { clear_needs_review: true });
-    syncListFrame(updated);
-    if (state.activeFrameId === updated.id) {
-      state.activeFrame = updated;
-      renderInspectorPanel(updated);
+    try {
+      const updated = await api.patchFrame(targetId, { clear_needs_review: true });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+        renderInspectorPanel(updated);
+      }
+      showToast("Review flag cleared");
+    } catch (err) {
+      showToast(`Clear review failed: ${err.message}`);
     }
-    showToast("Review flag cleared");
   });
 
   el.btnRotCCW.addEventListener("click", () => rotateActiveFrame(-90));
@@ -2234,20 +2273,25 @@ function bindEvents() {
 
   el.btnResetRecipe.addEventListener("click", async () => {
     if (!state.activeFrame) return;
-    flushPendingRecipeSave();
+    await flushPendingRecipeSave();
+    if (!state.activeFrame) return;
     const targetId = state.activeFrame.id;
     const reset = {
       ...DEFAULT_RECIPE,
       invert_negative: Boolean(state.activeFrame.is_uninverted_neg),
     };
-    const updated = await api.patchFrame(targetId, { recipe: reset });
-    syncListFrame(updated);
-    if (state.activeFrameId === updated.id) {
-      state.activeFrame = updated;
-      renderInspectorPanel(updated);
-      previewRecipeDebounced();
+    try {
+      const updated = await api.patchFrame(targetId, { recipe: reset });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+        renderInspectorPanel(updated);
+        previewRecipeDebounced();
+      }
+      showToast("Reset to auto defaults");
+    } catch (err) {
+      showToast(`Reset failed: ${err.message}`);
     }
-    showToast("Reset to auto defaults");
   });
 
   el.btnCopyRecipe.addEventListener("click", () => {
@@ -2259,25 +2303,30 @@ function bindEvents() {
 
   el.btnPasteRecipe.addEventListener("click", async () => {
     if (!state.copiedRecipe || !state.activeFrame) return;
-    flushPendingRecipeSave();
+    await flushPendingRecipeSave();
+    if (!state.activeFrame) return;
     const targetId = state.activeFrame.id;
-    if (state.selectedIds.size > 1) {
-      await api.batchFrames({
-        frame_ids: [...state.selectedIds],
-        action: "apply_recipe",
-        recipe: state.copiedRecipe,
-      });
-      showToast(`Pasted recipe to ${state.selectedIds.size} selected frames`);
-      if (state.activeFrameId === targetId) openInspector(targetId);
-    } else {
-      const updated = await api.patchFrame(targetId, { recipe: state.copiedRecipe });
-      syncListFrame(updated);
-      if (state.activeFrameId === updated.id) {
-        state.activeFrame = updated;
-        renderInspectorPanel(updated);
-        previewRecipeDebounced();
+    try {
+      if (state.selectedIds.size > 1) {
+        await api.batchFrames({
+          frame_ids: [...state.selectedIds],
+          action: "apply_recipe",
+          recipe: state.copiedRecipe,
+        });
+        showToast(`Pasted recipe to ${state.selectedIds.size} selected frames`);
+        if (state.activeFrameId === targetId) openInspector(targetId);
+      } else {
+        const updated = await api.patchFrame(targetId, { recipe: state.copiedRecipe });
+        syncListFrame(updated);
+        if (state.activeFrameId === updated.id) {
+          state.activeFrame = updated;
+          renderInspectorPanel(updated);
+          previewRecipeDebounced();
+        }
+        showToast("Recipe pasted");
       }
-      showToast("Recipe pasted");
+    } catch (err) {
+      showToast(`Paste failed: ${err.message}`);
     }
   });
 
@@ -2291,10 +2340,14 @@ function bindEvents() {
     if (!state.activeFrame) return;
     const targetId = state.activeFrame.id;
     const deg = parseFloat(el.deskewSlider.value);
-    const updated = await api.patchFrame(targetId, { deskew_deg: deg });
-    syncListFrame(updated);
-    if (state.activeFrameId === updated.id) {
-      state.activeFrame = updated;
+    try {
+      const updated = await api.patchFrame(targetId, { deskew_deg: deg });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+      }
+    } catch (err) {
+      showToast(`Deskew update failed: ${err.message}`);
     }
   });
   el.btnResetDeskew.addEventListener("click", async () => {
@@ -2303,10 +2356,14 @@ function bindEvents() {
     el.deskewSlider.value = "0";
     el.deskewVal.textContent = "0.0°";
     canvasCtrl.setDeskewDeg(0);
-    const updated = await api.patchFrame(targetId, { deskew_deg: 0 });
-    syncListFrame(updated);
-    if (state.activeFrameId === updated.id) {
-      state.activeFrame = updated;
+    try {
+      const updated = await api.patchFrame(targetId, { deskew_deg: 0 });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+      }
+    } catch (err) {
+      showToast(`Deskew reset failed: ${err.message}`);
     }
   });
   el.selCropAspect.addEventListener("change", async () => {
@@ -2336,15 +2393,19 @@ function bindEvents() {
   el.btnResetCrop.addEventListener("click", async () => {
     if (!state.activeFrame) return;
     const targetId = state.activeFrame.id;
-    const updated = await api.patchFrame(targetId, {
-      crop_x: 0, crop_y: 0, crop_w: 1, crop_h: 1, deskew_deg: 0,
-    });
-    syncListFrame(updated);
-    if (state.activeFrameId === updated.id) {
-      state.activeFrame = updated;
-      canvasCtrl.setCropBoxes(updated.siblings || [], updated.id, 0);
-      el.deskewSlider.value = "0";
-      el.deskewVal.textContent = "0.0°";
+    try {
+      const updated = await api.patchFrame(targetId, {
+        crop_x: 0, crop_y: 0, crop_w: 1, crop_h: 1, deskew_deg: 0,
+      });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+        canvasCtrl.setCropBoxes(updated.siblings || [], updated.id, 0);
+        el.deskewSlider.value = "0";
+        el.deskewVal.textContent = "0.0°";
+      }
+    } catch (err) {
+      showToast(`Crop reset failed: ${err.message}`);
     }
   });
 
@@ -2364,8 +2425,10 @@ function bindEvents() {
 
   el.btnDeleteFrameBox.addEventListener("click", async () => {
     if (!state.activeFrame) return;
+    const deletedId = state.activeFrame.id;
     try {
-      const res = await api.deleteFrame(state.activeFrame.id);
+      const res = await api.deleteFrame(deletedId);
+      state.selectedIds.delete(deletedId);
       const nextId = res.remaining_frames[0]?.id;
       await refreshFrames();
       await refreshRoots();
@@ -2378,8 +2441,11 @@ function bindEvents() {
 
   el.btnAutoResplit.addEventListener("click", async () => {
     if (!state.activeFrame) return;
+    const srcId = state.activeFrame.source_file_id;
+    const oldSibIds = (state.activeFrame.siblings || []).map((s) => s.id);
     try {
-      const res = await api.autoResplitSource(state.activeFrame.source_file_id, true);
+      const res = await api.autoResplitSource(srcId, true);
+      for (const oldId of oldSibIds) state.selectedIds.delete(oldId);
       const firstId = res.frames[0]?.id;
       await refreshFrames();
       await refreshRoots();
@@ -2393,12 +2459,17 @@ function bindEvents() {
   // Date panel
   el.dateIsoInput.addEventListener("change", async () => {
     if (!state.activeFrame) return;
+    await flushPendingRecipeSave();
+    if (!state.activeFrame) return;
+    const targetId = state.activeFrame.id;
     const val = el.dateIsoInput.value || null;
     try {
-      const updated = await api.patchFrame(state.activeFrame.id, { date_iso: val });
-      state.activeFrame = updated;
+      const updated = await api.patchFrame(targetId, { date_iso: val });
       syncListFrame(updated);
-      renderInspectorPanel(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+        renderInspectorPanel(updated);
+      }
     } catch (err) {
       showToast(`Date update failed: ${err.message}`);
     }
@@ -2406,24 +2477,42 @@ function bindEvents() {
 
   el.btnClearDate.addEventListener("click", async () => {
     if (!state.activeFrame) return;
-    const updated = await api.patchFrame(state.activeFrame.id, { date_iso: null });
-    state.activeFrame = updated;
-    syncListFrame(updated);
-    renderInspectorPanel(updated);
+    await flushPendingRecipeSave();
+    if (!state.activeFrame) return;
+    const targetId = state.activeFrame.id;
+    try {
+      const updated = await api.patchFrame(targetId, { date_iso: null });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+        renderInspectorPanel(updated);
+      }
+    } catch (err) {
+      showToast(`Clear date failed: ${err.message}`);
+    }
   });
 
   el.btnSwapDateFormat.addEventListener("click", async () => {
     if (!state.activeFrame) return;
+    await flushPendingRecipeSave();
+    if (!state.activeFrame) return;
+    const targetId = state.activeFrame.id;
     const swapped = computeSwappedDate(state.activeFrame);
     if (!swapped) return;
-    const updated = await api.patchFrame(state.activeFrame.id, {
-      date_iso: swapped,
-      date_ambiguous: false,
-    });
-    state.activeFrame = updated;
-    syncListFrame(updated);
-    renderInspectorPanel(updated);
-    showToast(`Swapped date to ${swapped}`);
+    try {
+      const updated = await api.patchFrame(targetId, {
+        date_iso: swapped,
+        date_ambiguous: false,
+      });
+      syncListFrame(updated);
+      if (state.activeFrameId === updated.id) {
+        state.activeFrame = updated;
+        renderInspectorPanel(updated);
+      }
+      showToast(`Swapped date to ${swapped}`);
+    } catch (err) {
+      showToast(`Swap date failed: ${err.message}`);
+    }
   });
 
   el.btnApplyDateFolder.addEventListener("click", async () => {
@@ -2448,16 +2537,26 @@ function bindEvents() {
     }
   });
 
+  window.addEventListener("blur", () => {
+    canvasCtrl.setPeekBefore(false);
+  });
+
   // Global keyboard shortcuts
   window.addEventListener("keydown", (e) => {
     const tag = document.activeElement?.tagName;
     const inTextInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    const onInteractive = tag === "BUTTON" || tag === "A" || tag === "SUMMARY";
+    const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
 
     if (e.key === "Escape") {
       const topModalId = getTopmostOpenModalId();
       if (topModalId) {
         e.preventDefault();
-        closeModal(topModalId);
+        if (topModalId === "setupWizardModal") {
+          dismissWizard();
+        } else {
+          closeModal(topModalId);
+        }
         return;
       }
       if (state.view === "inspector") {
@@ -2472,7 +2571,7 @@ function bindEvents() {
 
     if (inTextInput || isAnyModalOpen()) return;
 
-    if (e.key === "?") {
+    if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       if (el.shortcutsModal.classList.contains("hidden")) {
         openModal("shortcutsModal");
@@ -2482,8 +2581,10 @@ function bindEvents() {
       return;
     }
 
+    if (hasModifier) return;
+
     if (state.view === "grid") {
-      if (e.key === "Enter" && state.activeFrameId) {
+      if (e.key === "Enter" && !onInteractive && state.activeFrameId) {
         e.preventDefault();
         openInspector(state.activeFrameId);
       }
@@ -2512,12 +2613,9 @@ function bindEvents() {
     } else if (e.key.toLowerCase() === "c") {
       e.preventDefault();
       toggleCropMode();
-    } else if (e.key === " " || e.key === "\\") {
+    } else if ((e.key === " " || e.key === "\\") && !onInteractive) {
       if (!state.cropMode) {
         e.preventDefault();
-        if (e.key === " " && document.activeElement?.tagName === "BUTTON") {
-          document.activeElement.blur();
-        }
         canvasCtrl.setPeekBefore(true);
       }
     }
