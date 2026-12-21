@@ -436,10 +436,10 @@ class ApiRouter:
                     raise ValueError("rotation_deg must be one of 0, 90, 180, 270")
                 geom_override = FrameGeometry(
                     frame_index=int(row["frame_index"]),
-                    crop_x=max(0.0, min(0.99, cx)),
-                    crop_y=max(0.0, min(0.99, cy)),
-                    crop_w=max(0.01, min(1.0, cw)),
-                    crop_h=max(0.01, min(1.0, ch)),
+                    crop_x=max(0.0, min(0.98, cx)),
+                    crop_y=max(0.0, min(0.98, cy)),
+                    crop_w=max(0.02, min(1.0, cw)),
+                    crop_h=max(0.02, min(1.0, ch)),
                     deskew_deg=max(-15.0, min(15.0, deskew)),
                     crop_confidence=float(row["crop_confidence"]),
                     rotation_deg=rot,
@@ -801,14 +801,14 @@ class ApiRouter:
             cy = _validate_unit_float(body.get("crop_y", existing["crop_y"]), "crop_y")
             cw = _validate_unit_float(body.get("crop_w", existing["crop_w"]), "crop_w")
             ch = _validate_unit_float(body.get("crop_h", existing["crop_h"]), "crop_h")
-            if cw < 0.01 or ch < 0.01:
-                raise ValueError("crop_w and crop_h must be at least 0.01")
+            if cw < 0.02 or ch < 0.02:
+                raise ValueError("crop_w and crop_h must be at least 0.02")
             if cx + cw > 1.0:
-                cx = round(min(cx, 0.99), 6)
-                cw = round(max(0.01, 1.0 - cx), 6)
+                cx = round(min(cx, 0.98), 6)
+                cw = round(max(0.02, 1.0 - cx), 6)
             if cy + ch > 1.0:
-                cy = round(min(cy, 0.99), 6)
-                ch = round(max(0.01, 1.0 - cy), 6)
+                cy = round(min(cy, 0.98), 6)
+                ch = round(max(0.02, 1.0 - cy), 6)
             updates["crop_x"] = cx
             updates["crop_y"] = cy
             updates["crop_w"] = cw

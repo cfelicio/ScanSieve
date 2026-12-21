@@ -5,7 +5,7 @@
  */
 
 const BASE_HANDLE_HIT_PX = 10;
-const MIN_BOX_NORM = 0.03;
+const MIN_BOX_NORM = 0.02;
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
