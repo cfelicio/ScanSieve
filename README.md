@@ -157,8 +157,13 @@ scansieve/
 # Run full test suite
 .venv\Scripts\python.exe -m pytest -q
 
-# Run linter
+# Run linter & format check
 .venv\Scripts\python.exe -m ruff check src tests
+.venv\Scripts\python.exe -m ruff format --check src tests
+
+# Optional: install with tested constraints or Playwright UI smoke extra
+.venv\Scripts\python.exe -m pip install -c constraints.txt -e ".[test]"
+.venv\Scripts\python.exe -m pip install -e ".[test,ui]"
 ```
 
 ---

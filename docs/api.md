@@ -137,7 +137,7 @@ Lists recent jobs (newest first). Query params: `limit` (1–100, default `25`),
 Returns a single job record (`404 Not Found` if missing).
 
 #### `POST /api/jobs/{id}/cancel`
-Requests cancellation of a queued or running background job. Currently, only `analyze_vlm` registers a live cooperative `cancel_event` (stopping managed `llama-server` immediately so VRAM is freed without discarding already-analyzed frames); other job types mark the DB record `cancelled` without interrupting the active worker (tracked under `AUD-036`/`AUD-021`). Returns `200 OK` with `{"job": ...}` (`404 Not Found` if missing).
+Requests cancellation of a queued or running background job. Only `analyze_vlm` currently exposes cooperative cancellation (stopping managed `llama-server` immediately so VRAM is freed without discarding already-analyzed frames). Active non-VLM jobs return `409 Conflict` rather than falsely claiming `cancelled` (cooperative cancellation for non-VLM workers remains deferred under `AUD-021`). Returns `200 OK` with `{"job": ...}` (`404 Not Found` if missing).
 
 ---
 
@@ -296,7 +296,7 @@ Validates and persists default `destination_path` and `ExportProfile` settings (
 Plans collision-safe output paths without writing files. Accepts optional `frame_ids`, `root_id`, `folder`, and `limit` (1–25, default `8`), returning `{destination_path, total_frames, skipped_offline_count, warning, samples}` for live preview in the Export drawer.
 
 #### `POST /api/exports`
-Creates an `export_runs` record + queued `export_items` rows and dispatches a background parallel `ProcessPoolExecutor` export job. Accepts optional `frame_ids`, `root_id`, `folder`, and `workers`. Returns `202 Accepted` with `{"run": ..., "job": ..., "skipped_offline_count": ..., "warning": ...}`.
+Creates an `export_runs` record + queued `export_items` rows and dispatches a background parallel `ProcessPoolExecutor` export job. Accepts optional `frame_ids`, `root_id`, `folder`, and `workers` (`1`–`32`, capped further by RAM budget). Returns `202 Accepted` with `{"run": ..., "job": ..., "skipped_offline_count": ..., "warning": ...}`.
 
 #### `GET /api/exports`
 Lists recent export runs (newest first). Optional query param: `limit` (default `20`, clamped 1–100).
@@ -305,4 +305,4 @@ Lists recent export runs (newest first). Optional query param: `limit` (default 
 Returns export run detail and `items` (optional `?status=queued|done|failed` filter).
 
 #### `POST /api/exports/{id}/retry`
-Re-queues `failed` items (and also processes any `queued` items) in export run `{id}` without re-exporting already-completed (`done`) items and dispatches a background export job. Accepts optional `workers`. Returns `202 Accepted`.
+Re-queues `failed` items (and also processes any `queued` items) in export run `{id}` without re-exporting already-completed (`done`) items and dispatches a background export job. Accepts optional `workers` (`1`–`32`). Returns `202 Accepted`.
