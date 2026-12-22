@@ -9,12 +9,16 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 from PIL import Image
 
 from scansieve.config import AppPaths, THUMB_JPEG_QUALITY, THUMB_MAX_EDGE
-from scansieve.imaging.color import get_srgb_icc_bytes, load_proxy_image, to_srgb_uint8
+from scansieve.imaging.color import (
+    get_srgb_icc_bytes,
+    load_proxy_image,
+    resize_max_edge,
+    to_srgb_uint8,
+)
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.loader import load_full_image
 from scansieve.imaging.pipeline import FrameRecipe, apply_geometry_f32, apply_recipe
@@ -140,17 +144,6 @@ def _to_f32(arr: np.ndarray) -> np.ndarray:
     return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0)
 
 
-def _resize_max_edge_f32(arr_f32: np.ndarray, max_edge: int) -> np.ndarray:
-    h, w = arr_f32.shape[:2]
-    long_edge = max(h, w)
-    if long_edge <= max_edge:
-        return arr_f32
-    scale = max_edge / float(long_edge)
-    new_w = max(1, int(round(w * scale)))
-    new_h = max(1, int(round(h * scale)))
-    return cv2.resize(arr_f32, (new_w, new_h), interpolation=cv2.INTER_AREA)
-
-
 def _encode_srgb_jpeg_from_f32(
     arr_f32: np.ndarray,
     icc_bytes: bytes | None,
@@ -209,7 +202,7 @@ def render_frame_jpeg(
         out_f32 = apply_recipe(out_f32, recipe, is_bw=is_bw)
 
     if max_edge is not None:
-        out_f32 = _resize_max_edge_f32(out_f32, max_edge)
+        out_f32 = resize_max_edge(out_f32, max_edge)
 
     icc_raw = frame_row["icc_bytes"]
     icc_bytes = bytes(icc_raw) if icc_raw is not None else None

@@ -36,7 +36,7 @@ from scansieve.export.runner import (
     preview_export_paths,
 )
 from scansieve.export.writer import get_export_capabilities
-from scansieve.imaging.color import _resize_max_edge, get_srgb_icc_bytes, to_srgb_uint8
+from scansieve.imaging.color import get_srgb_icc_bytes, resize_max_edge, to_srgb_uint8
 from scansieve.imaging.detect import detect_image_state
 from scansieve.imaging.geometry import FrameGeometry, analyze_image_geometry
 from scansieve.imaging.pipeline import FrameRecipe
@@ -554,7 +554,7 @@ class ApiRouter:
             arr = self.proxy_cache.get_source_image(
                 source_id, proxy_abs, Path(str(src["abs_path_norm"]))
             )
-            arr_resized = _resize_max_edge(arr, PREVIEW_JPEG_MAX_EDGE)
+            arr_resized = resize_max_edge(arr, PREVIEW_JPEG_MAX_EDGE)
             icc_raw = src["icc_bytes"]
             icc_bytes = bytes(icc_raw) if icc_raw is not None else None
             pil_img = to_srgb_uint8(arr_resized, icc_bytes)

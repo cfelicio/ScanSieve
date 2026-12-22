@@ -36,7 +36,7 @@ class FrameRecipe(BaseModel):
         return cls.model_validate_json(raw_json)
 
 
-def _to_float32_rgb(img_rgb: np.ndarray) -> tuple[np.ndarray, np.dtype]:
+def to_float32_rgb(img_rgb: np.ndarray) -> tuple[np.ndarray, np.dtype]:
     """Convert uint16, uint8, or float32 image to float32 [0.0, 1.0] RGB, returning original dtype."""
     orig_dtype = img_rgb.dtype
     if img_rgb.ndim == 2:
@@ -60,7 +60,7 @@ def _to_float32_rgb(img_rgb: np.ndarray) -> tuple[np.ndarray, np.dtype]:
     raise TypeError(f"Unsupported pixel dtype for rendering: {orig_dtype}")
 
 
-def _from_float32_rgb(arr_f32: np.ndarray, target_dtype: np.dtype) -> np.ndarray:
+def from_float32_rgb(arr_f32: np.ndarray, target_dtype: np.dtype) -> np.ndarray:
     """Clamp [0.0, 1.0] float32 RGB and convert back to target_dtype."""
     clamped = np.clip(arr_f32, 0.0, 1.0)
     if target_dtype == np.uint16:
@@ -260,10 +260,10 @@ def render_frame(
     is_bw: bool = False,
 ) -> np.ndarray:
     """Render full-res uint16 or proxy image identically via float32 crop/deskew/rotate + recipe."""
-    f32, orig_dtype = _to_float32_rgb(img_rgb)
+    f32, orig_dtype = to_float32_rgb(img_rgb)
     cropped_f32 = apply_geometry_f32(f32, frame_geom)
     toned_f32 = apply_recipe(cropped_f32, recipe, is_bw=is_bw)
-    return _from_float32_rgb(toned_f32, orig_dtype)
+    return from_float32_rgb(toned_f32, orig_dtype)
 
 
 def _encode_srgb_jpeg(
@@ -291,7 +291,7 @@ def compute_before_after(
     jpeg_quality: int = 90,
 ) -> tuple[bytes, bytes]:
     """Return (before_jpeg_bytes, after_jpeg_bytes) color-managed to sRGB."""
-    f32, _orig_dtype = _to_float32_rgb(proxy_u16)
+    f32, _orig_dtype = to_float32_rgb(proxy_u16)
     before_f32 = apply_geometry_f32(f32, frame_geom)
     after_f32 = apply_recipe(before_f32, recipe, is_bw=is_bw)
 

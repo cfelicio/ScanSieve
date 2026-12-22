@@ -23,15 +23,15 @@ from scansieve.export.metadata import (
     format_exif_datetime,
 )
 from scansieve.export.profile import ExportProfile
-from scansieve.imaging.color import _resize_max_edge, get_srgb_icc_bytes, to_srgb_uint8
+from scansieve.imaging.color import get_srgb_icc_bytes, resize_max_edge, to_srgb_uint8
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.loader import ICC_PROFILE_TAG, load_full_image
 from scansieve.imaging.pipeline import (
     FrameRecipe,
-    _from_float32_rgb,
-    _to_float32_rgb,
     apply_geometry_f32,
     apply_recipe,
+    from_float32_rgb,
+    to_float32_rgb,
 )
 
 
@@ -168,7 +168,7 @@ def _stage_viewing_copy(
 
     work = view_f32
     if max_edge is not None and max_edge > 0:
-        work = _resize_max_edge(work, max_edge)
+        work = resize_max_edge(work, max_edge)
 
     pil_img = to_srgb_uint8(work, icc_bytes)
     exif_bytes = build_pillow_exif_bytes(meta)
@@ -244,7 +244,7 @@ def export_frame_files(
         record_source_provenance=profile.record_source_provenance,
     )
 
-    f32, _ = _to_float32_rgb(arr)
+    f32, _ = to_float32_rgb(arr)
     geom_f32 = apply_geometry_f32(f32, frame_geom)
     toned_f32: np.ndarray | None = None
 
@@ -262,7 +262,7 @@ def export_frame_files(
             else:
                 toned_f32 = apply_recipe(geom_f32, recipe, is_bw=is_bw)
                 master_f32 = toned_f32
-            master_u16 = _from_float32_rgb(master_f32, np.dtype(np.uint16))
+            master_u16 = from_float32_rgb(master_f32, np.dtype(np.uint16))
             master_tmp, master_bytes = _stage_archival_master_tiff(
                 master_u16,
                 master_dest,

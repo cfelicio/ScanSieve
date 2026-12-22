@@ -83,7 +83,7 @@ def to_srgb_uint8(arr: np.ndarray, icc_bytes: bytes | None = None) -> Image.Imag
         return pil_img
 
 
-def _resize_max_edge(arr: np.ndarray, max_edge: int) -> np.ndarray:
+def resize_max_edge(arr: np.ndarray, max_edge: int) -> np.ndarray:
     """Downscale image so its longest edge is <= max_edge while preserving dtype."""
     h, w = arr.shape[:2]
     long_edge = max(h, w)
@@ -121,7 +121,7 @@ def generate_previews(
     rgb = _ensure_rgb_array(arr)
 
     # 1. Color-managed sRGB JPEG preview (downscaled in native bit-depth first).
-    preview_arr = _resize_max_edge(rgb, jpeg_max_edge)
+    preview_arr = resize_max_edge(rgb, jpeg_max_edge)
     preview_pil = to_srgb_uint8(preview_arr, icc_bytes)
     jpeg_buf = io.BytesIO()
     preview_pil.save(
@@ -134,7 +134,7 @@ def generate_previews(
     _atomic_write_bytes(preview_jpeg_path, jpeg_buf.getvalue())
 
     # 2. Lightweight working proxy (16-bit lossless deflate TIFF, max long edge 1200 px).
-    proxy_arr = _resize_max_edge(rgb, proxy_max_edge)
+    proxy_arr = resize_max_edge(rgb, proxy_max_edge)
     if proxy_arr.dtype == np.uint8:
         # Promote 8-bit proxies cleanly to uint16 [0..65535] so downstream float32 pipeline is uniform.
         proxy_u16 = proxy_arr.astype(np.uint16) * 257
