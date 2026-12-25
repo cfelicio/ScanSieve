@@ -30,7 +30,7 @@ from scansieve.ai.runtime import (
 )
 from scansieve.config import AppPaths, PREVIEW_JPEG_MAX_EDGE, PREVIEW_JPEG_QUALITY
 from scansieve.db.repository import CatalogRepository, FrameAnalysisPayload
-from scansieve.export.profile import ExportProfile
+from scansieve.export.profile import ExportProfile, PRESET_FOLDER_TEMPLATES
 from scansieve.export.runner import (
     create_export_run_with_stats,
     preview_export_paths,
@@ -771,6 +771,15 @@ class ApiRouter:
                 **(saved.get("profile") or {}),
                 **{k: v for k, v in raw_prof.items() if k != "destination_path"},
             }
+            req_folder_org = raw_prof.get("folder_organization")
+            if (
+                isinstance(req_folder_org, str)
+                and req_folder_org in PRESET_FOLDER_TEMPLATES
+            ):
+                if "dated_template" not in raw_prof:
+                    merged_prof.pop("dated_template", None)
+                if "undated_template" not in raw_prof:
+                    merged_prof.pop("undated_template", None)
             # Never persist transient "selection" as the default scope across sessions.
             if merged_prof.get("scope") == "selection":
                 prev_scope = (saved.get("profile") or {}).get("scope")
@@ -1076,13 +1085,19 @@ class ApiRouter:
 
         frame_ids = body.get("frame_ids")
         if frame_ids is not None:
-            if not isinstance(frame_ids, list):
-                raise ValueError("'frame_ids' must be a list of integers")
-            frame_ids = [int(fid) for fid in frame_ids]
+            frame_ids = _require_int_list(frame_ids, "frame_ids")
 
-        root_id = int(body["root_id"]) if body.get("root_id") is not None else None
+        root_id = (
+            _require_int(body["root_id"], "root_id")
+            if body.get("root_id") is not None
+            else None
+        )
         folder = str(body["folder"]) if body.get("folder") is not None else None
-        exact_folder = bool(body.get("exact_folder", True))
+        exact_folder = (
+            _require_bool(body["exact_folder"], "exact_folder")
+            if "exact_folder" in body
+            else True
+        )
 
         target_ids = self.repo.resolve_batch_frame_ids(
             frame_ids=frame_ids,
@@ -1116,14 +1131,18 @@ class ApiRouter:
             )
         elif action == "rotate":
             if body.get("rotation_deg") is not None:
-                rot = int(body["rotation_deg"])
+                rot = _require_int(body["rotation_deg"], "rotation_deg")
                 if rot not in _VALID_ROTATIONS:
                     raise ValueError("rotation_deg must be one of 0, 90, 180, 270")
                 affected_ids = self.repo.batch_update_frames(
                     target_ids, rotation_deg=rot
                 )
             else:
-                delta = int(body.get("delta_deg", 90))
+                delta = (
+                    _require_int(body["delta_deg"], "delta_deg")
+                    if "delta_deg" in body
+                    else 90
+                )
                 if delta % 90 != 0:
                     raise ValueError("delta_deg must be a multiple of 90")
                 affected_ids = self.repo.batch_update_frames(
@@ -1132,11 +1151,10 @@ class ApiRouter:
         elif action == "apply_recipe":
             recipe_json: str
             if body.get("source_frame_id") is not None:
-                src_frame = self.repo.get_frame_detail(int(body["source_frame_id"]))
+                src_frame_id = _require_int(body["source_frame_id"], "source_frame_id")
+                src_frame = self.repo.get_frame_detail(src_frame_id)
                 if src_frame is None:
-                    raise LookupError(
-                        f"Source frame {body['source_frame_id']} not found"
-                    )
+                    raise LookupError(f"Source frame {src_frame_id} not found")
                 recipe_json = FrameRecipe.model_validate(
                     src_frame["recipe"]
                 ).model_dump_json()
@@ -1154,11 +1172,10 @@ class ApiRouter:
         elif action in ("propagate_date", "assign_date"):
             date_iso: str | None = None
             if body.get("source_frame_id") is not None:
-                src_frame = self.repo.get_frame_detail(int(body["source_frame_id"]))
+                src_frame_id = _require_int(body["source_frame_id"], "source_frame_id")
+                src_frame = self.repo.get_frame_detail(src_frame_id)
                 if src_frame is None:
-                    raise LookupError(
-                        f"Source frame {body['source_frame_id']} not found"
-                    )
+                    raise LookupError(f"Source frame {src_frame_id} not found")
                 raw_date = src_frame["date_iso"]
                 if not raw_date:
                     raise ValueError(
@@ -1223,7 +1240,11 @@ class ApiRouter:
         action = str(body.get("action") or "add").strip().lower()
         if action == "auto_resplit":
             old_ids = self.repo.get_source_frame_ids(source_id)
-            force_split = bool(body.get("force_split", True))
+            force_split = (
+                _require_bool(body["force_split"], "force_split")
+                if "force_split" in body
+                else True
+            )
             geom_res = analyze_image_geometry(arr, force_split=force_split)
             payloads: list[FrameAnalysisPayload] = []
             for fg in geom_res.frames:
@@ -1248,15 +1269,22 @@ class ApiRouter:
                         review_reasons=reasons,
                     )
                 )
-            self.repo.apply_geometry_analysis(
+            applied = self.repo.apply_geometry_analysis(
                 source_id,
                 is_multiframe=geom_res.is_multiframe,
                 frames=payloads,
             )
+            if not applied:
+                if self.repo.get_source_info(source_id) is None:
+                    raise LookupError(f"Source file {source_id} not found")
+                raise ValueError(f"Source file {source_id} is not active")
             new_ids = self.repo.get_source_frame_ids(source_id)
             invalidate_thumbnails(self.paths, list({*old_ids, *new_ids}))
+            if not new_ids:
+                raise LookupError(f"Source file {source_id} not found")
             first_detail = self.repo.get_frame_detail(new_ids[0])
-            assert first_detail is not None
+            if first_detail is None:
+                raise LookupError(f"Source file {source_id} not found")
             return json_response(
                 {
                     "source_file_id": source_id,

@@ -1023,3 +1023,145 @@ def test_job_runner_rejects_non_vlm_cancel_submit_after_shutdown_and_preserves_c
     with pytest.raises(RuntimeError, match="shutting down"):
         runner.submit_geometry_analysis()
     assert len(repo.list_jobs(limit=20)) == count_before
+
+
+def test_aud047_and_aud049_export_preset_switch_batch_types_resplit_and_keepalive(
+    tmp_path: Path,
+) -> None:
+    """AUD-047 & AUD-049: Export preset switching, strict batch/source validation, offline auto_resplit, HTTP framing."""
+    import socket
+    from scansieve.db.scanner import scan_root
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    img = np.full((64, 64, 3), 32000, dtype=np.uint16)
+    tifffile.imwrite(scans_dir / "frame01.tif", img, photometric="rgb")
+
+    data_dir = tmp_path / "data"
+    paths = get_app_paths(data_dir)
+    scan_root(scans_dir, paths=paths, workers=1)
+
+    with running_server(data_dir) as (_server, port):
+        # 1. AUD-047: Save 'preserve' preset, then switch to 'by_date' without templates (as app.js does)
+        st1, body1 = _http_json(
+            port,
+            "POST",
+            "/api/export/settings",
+            body={
+                "destination_path": str(tmp_path / "out"),
+                "profile": {"folder_organization": "preserve"},
+            },
+        )
+        assert st1 == 200
+        assert body1["profile"]["folder_organization"] == "preserve"
+
+        st2, body2 = _http_json(
+            port,
+            "POST",
+            "/api/export/settings",
+            body={"profile": {"folder_organization": "by_date"}},
+        )
+        assert st2 == 200
+        assert body2["profile"]["folder_organization"] == "by_date"
+        assert (
+            body2["profile"]["dated_template"]
+            == "{year}/{year}-{month}/{stem}_f{frame:02d}"
+        )
+
+        # Explicitly supplying a conflicting template with a preset must still be rejected
+        st_bad, _ = _http_json(
+            port,
+            "POST",
+            "/api/export/settings",
+            body={
+                "profile": {
+                    "folder_organization": "by_date",
+                    "dated_template": "{source_rel_dir}",
+                }
+            },
+        )
+        assert st_bad == 400
+
+        # 2. AUD-049: Strict type validation on /api/frames/batch and /api/sources/<id>/frames
+        st_f, frames_payload = _http_json(port, "GET", "/api/frames")
+        assert st_f == 200
+        frame = frames_payload["items"][0]
+        fid = frame["id"]
+        sid = frame["source_file_id"]
+
+        for bad_batch in (
+            {"action": "approve", "frame_ids": [fid], "exact_folder": "false"},
+            {"action": "approve", "frame_ids": [True]},
+            {"action": "rotate", "frame_ids": [fid], "rotation_deg": True},
+            {"action": "rotate", "frame_ids": [fid], "delta_deg": 90.5},
+            {"action": "apply_recipe", "frame_ids": [fid], "source_frame_id": True},
+        ):
+            st_b, _ = _http_json(port, "POST", "/api/frames/batch", body=bad_batch)
+            assert st_b == 400, f"Expected 400 for {bad_batch}, got {st_b}"
+
+        st_fs, _ = _http_json(
+            port,
+            "POST",
+            f"/api/sources/{sid}/frames",
+            body={"action": "auto_resplit", "force_split": "false"},
+        )
+        assert st_fs == 400
+
+        # 3. AUD-049: auto_resplit on offline source returns 400 instead of stale 200
+        repo = CatalogRepository(paths.db_path)
+        with repo.connection() as conn:
+            conn.execute(
+                "UPDATE source_files SET status = 'offline' WHERE id = ?", (sid,)
+            )
+        st_off, _ = _http_json(
+            port,
+            "POST",
+            f"/api/sources/{sid}/frames",
+            body={"action": "auto_resplit", "force_split": False},
+        )
+        assert st_off == 400
+
+        # 4. AUD-049: Duplicate Content-Length -> 400 + Connection: close
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+            raw_req = (
+                f"POST /api/export/settings HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: 2\r\n"
+                f"Content-Length: 2\r\n"
+                f"\r\n{{}}"
+            ).encode("ascii")
+            sock.sendall(raw_req)
+            resp_bytes = sock.recv(4096)
+        assert b"400" in resp_bytes.splitlines()[0]
+        assert b"connection: close" in resp_bytes.lower()
+
+        # 5. AUD-049: DELETE with unread body and non-API POST 405 both close connection
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        try:
+            conn.request(
+                "DELETE",
+                "/api/roots/999999",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+            )
+            r_del = conn.getresponse()
+            r_del.read()
+            assert (r_del.getheader("Connection") or "").lower() == "close"
+        finally:
+            conn.close()
+
+        conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        try:
+            conn2.request(
+                "POST",
+                "/not-api",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+            )
+            r_405 = conn2.getresponse()
+            r_405.read()
+            assert r_405.status == 405
+            assert (r_405.getheader("Connection") or "").lower() == "close"
+        finally:
+            conn2.close()

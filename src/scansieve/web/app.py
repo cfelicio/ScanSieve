@@ -192,19 +192,29 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return
 
-    def _send_api_response(self, resp: ApiResponse, *, send_body: bool = True) -> None:
+    def _send_api_response(
+        self,
+        resp: ApiResponse,
+        *,
+        send_body: bool = True,
+        close_connection: bool = False,
+    ) -> None:
         self._send_bytes(
             resp.status,
             resp.content_type,
             resp.body,
             cache_control=resp.cache_control,
             send_body=send_body,
+            close_connection=close_connection,
         )
 
     def _has_request_body_headers(self) -> bool:
         if self.headers.get("Transfer-Encoding") is not None:
             return True
-        raw_len = (self.headers.get("Content-Length") or "").strip()
+        cl_values = self.headers.get_all("Content-Length") or []
+        if len(cl_values) > 1:
+            return True
+        raw_len = (cl_values[0] if cl_values else "").strip()
         return bool(raw_len and raw_len != "0")
 
     def _check_host(self, *, close_on_error: bool = False) -> bool:
@@ -287,7 +297,13 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
                 "Transfer-Encoding is not supported",
                 HTTPStatus.NOT_IMPLEMENTED,
             )
-        raw_len = self.headers.get("Content-Length")
+        cl_values = self.headers.get_all("Content-Length") or []
+        if len(cl_values) > 1:
+            raise _RequestBodyError(
+                "Duplicate Content-Length headers are not allowed",
+                HTTPStatus.BAD_REQUEST,
+            )
+        raw_len = cl_values[0] if cl_values else None
         if raw_len is None or not raw_len.strip():
             return b""
         clean_len = raw_len.strip()
@@ -361,12 +377,9 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         if req_path.startswith("/api/"):
             if not self._check_csrf(method):
                 return
+            body_read = method in ("POST", "PATCH", "PUT")
             try:
-                raw_body = (
-                    self._read_request_body()
-                    if method in ("POST", "PATCH", "PUT")
-                    else b""
-                )
+                raw_body = self._read_request_body() if body_read else b""
             except _RequestBodyError as exc:
                 payload = json.dumps({"error": str(exc)}).encode("utf-8")
                 self._send_bytes(
@@ -382,7 +395,10 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
             resp = self.server.api_router.dispatch(
                 api_method, req_path, parsed.query, raw_body
             )
-            self._send_api_response(resp, send_body=send_body)
+            close_unread = (not body_read) and self._has_request_body_headers()
+            self._send_api_response(
+                resp, send_body=send_body, close_connection=close_unread
+            )
             return
 
         if method in ("GET", "HEAD"):
@@ -391,7 +407,10 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
 
         payload = json.dumps({"error": "Method not allowed"}).encode("utf-8")
         self._send_bytes(
-            HTTPStatus.METHOD_NOT_ALLOWED, "application/json; charset=utf-8", payload
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            "application/json; charset=utf-8",
+            payload,
+            close_connection=self._has_request_body_headers(),
         )
 
     def do_GET(self) -> None:
