@@ -256,7 +256,9 @@ def get_installed_runtime_info(
             and model_path.stat().st_size > 0
             and mmproj_path.stat().st_size > 0
         )
-        if model_ok:
+        if model_ok and (
+            str(meta.get("model_profile") or "").strip().lower() == profile.id
+        ):
             recorded_model_size = meta.get("model_size_bytes")
             recorded_mmproj_size = meta.get("mmproj_size_bytes")
             if (
@@ -1299,7 +1301,7 @@ class LlamaServerManager:
                     if proc.poll() is None:
                         proc.kill()
                 proc.wait(timeout=3.0)
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             pass
 
     def stop(self) -> None:

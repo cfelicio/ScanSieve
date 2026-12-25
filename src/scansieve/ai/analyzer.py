@@ -742,6 +742,8 @@ def _post_chat_completion(
             finally:
                 http_err.close()
             err_body = _redact_error_text(err_raw, endpoint.api_key)
+            if not err_body and http_err.reason:
+                err_body = _redact_error_text(str(http_err.reason), endpoint.api_key)
             if http_err.code == 400 and idx == 0:
                 last_err = RuntimeError(f"HTTP 400: {err_body}")
                 continue
@@ -1087,8 +1089,9 @@ def analyze_single_frame(
     vlm_reasons: list[str] = []
     if rot_conf < confidence_threshold or rot_uncertain:
         vlm_reasons.append(REVIEW_REASON_LOW_ROTATION)
-    if date_ambig or (
-        has_stamp and (date_iso is None or date_conf < confidence_threshold)
+    if str(row["date_source"] or "") != "manual" and (
+        date_ambig
+        or (has_stamp and (date_iso is None or date_conf < confidence_threshold))
     ):
         vlm_reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
     if pass1.is_blank_or_corrupt:

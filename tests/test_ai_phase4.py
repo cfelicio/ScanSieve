@@ -2175,3 +2175,143 @@ def test_vlm_date_yy_dd_mm_urlerror_no_retry_log_cap_and_post_roll_recount(
     az_mod._append_ai_log(logs_dir, "fresh line\n")
     assert (logs_dir / "ai_analysis.log.1").is_file()
     assert log_file.read_text(encoding="utf-8") == "fresh line\n"
+
+
+def test_aud046_multi_profile_switching_ignores_other_profile_recorded_size(
+    tmp_path: Path,
+) -> None:
+    """AUD-046: Switching back to an earlier downloaded profile must not fail size check against installed.json."""
+    from scansieve.ai.manifest import get_model_profile
+    from scansieve.ai.runtime import get_installed_runtime_info
+
+    paths = get_app_paths(tmp_path / "data")
+    paths.ensure_dirs()
+    bin_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+    bin_path = paths.runtime_bin_dir / bin_name
+    bin_path.write_bytes(b"bin")
+
+    prof_default = get_model_profile("default")
+    prof_lite = get_model_profile("lite")
+    (paths.runtime_models_dir / prof_default.model_file.filename).write_bytes(
+        b"A" * 400
+    )
+    (paths.runtime_models_dir / prof_default.mmproj_file.filename).write_bytes(
+        b"B" * 200
+    )
+    (paths.runtime_models_dir / prof_lite.model_file.filename).write_bytes(b"C" * 100)
+    (paths.runtime_models_dir / prof_lite.mmproj_file.filename).write_bytes(b"D" * 50)
+
+    # Simulate installed.json last written when downloading 'lite'
+    (paths.runtime_dir / "installed.json").write_text(
+        json.dumps(
+            {
+                "release_tag": "b12780",
+                "backend": "cpu",
+                "model_profile": "lite",
+                "model_size_bytes": 100,
+                "mmproj_size_bytes": 50,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    info_default = get_installed_runtime_info(paths, profile_id="default")
+    assert info_default.installed is True
+    assert info_default.model_installed is True
+
+    # Matching profile still enforces recorded size (detects truncation)
+    (paths.runtime_models_dir / prof_lite.model_file.filename).write_bytes(b"C" * 10)
+    info_lite = get_installed_runtime_info(paths, profile_id="lite")
+    assert info_lite.model_installed is False
+
+
+def test_aud050_terminate_timeout_redirect_reason_and_manual_date_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-050: _terminate_process_group handles TimeoutExpired, empty redirect keeps reason, manual date skips ambiguous_date."""
+    import subprocess
+    import urllib.error
+    import scansieve.ai.analyzer as az_mod
+    from scansieve.ai.runtime import LlamaServerManager
+
+    # 1. _terminate_process_group does not leak TimeoutExpired on second wait
+    class _StubbornProc:
+        pid = 99999
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            raise subprocess.TimeoutExpired(cmd="llama-server", timeout=timeout or 1.0)
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, b"", b""),
+    )
+    LlamaServerManager._terminate_process_group(_StubbornProc())  # type: ignore[arg-type]
+
+    # 2. Empty-body HTTPError falls back to http_err.reason (e.g. blocked redirect)
+    def _raise_redirect(_req: Any, timeout: float = 10.0) -> Any:
+        raise urllib.error.HTTPError(
+            "https://example.com/v1/chat/completions",
+            302,
+            "Blocked HTTPS-to-HTTP redirect downgrade",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b""),
+        )
+
+    monkeypatch.setattr(az_mod._VLM_OPENER, "open", _raise_redirect)
+    ep = az_mod.VisionEndpointConfig(base_url="https://example.com/v1", model_name="m")
+    with pytest.raises(RuntimeError, match="Blocked HTTPS-to-HTTP redirect downgrade"):
+        az_mod._post_chat_completion(
+            ep,
+            system_prompt="s",
+            user_text="u",
+            image_b64="AA==",
+            schema_name="n",
+            json_schema={"type": "object"},
+        )
+
+    # 3. Manual date_source does not add REVIEW_REASON_AMBIGUOUS_DATE
+    from scansieve.ai.analyzer import REVIEW_REASON_AMBIGUOUS_DATE, analyze_single_frame
+
+    dummy_img = Image.new("RGB", (64, 64), (120, 120, 120))
+    monkeypatch.setattr(
+        az_mod, "_load_frame_working_srgb", lambda *_a, **_kw: dummy_img
+    )
+    monkeypatch.setattr(
+        az_mod,
+        "_post_chat_completion",
+        lambda *_a, **_kw: {
+            "rotation_deg": 0,
+            "rotation_confidence": 0.95,
+            "has_date_stamp": True,
+            "raw_date_text": "07 04 '98",
+            "date_ambiguous": True,
+            "date_confidence": 0.4,
+            "is_blank_or_corrupt": False,
+        },
+    )
+    fake_row = {
+        "id": 1,
+        "rotation_deg": 0,
+        "date_source": "manual",
+        "review_reasons_json": "[]",
+    }
+    payload, _zoom = analyze_single_frame(
+        get_app_paths(tmp_path / "d2"),
+        fake_row,
+        ep,
+        confidence_threshold=0.75,
+        corner_zoom=False,
+        verify_orientation=False,
+    )
+    assert REVIEW_REASON_AMBIGUOUS_DATE not in payload["review_reasons"]
+    assert payload["needs_review"] is False
