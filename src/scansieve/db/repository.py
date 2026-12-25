@@ -384,7 +384,8 @@ class CatalogRepository:
         completed_items: int | None = None,
         failed_items: int | None = None,
         message: str | None = None,
-    ) -> None:
+        only_active: bool = False,
+    ) -> bool:
         """Incrementally update progress counters or message on an active job."""
         updates: list[str] = []
         params: list[Any] = []
@@ -404,13 +405,17 @@ class CatalogRepository:
             updates.append("message = ?")
             params.append(message)
         if not updates:
-            return
+            return False
         params.append(job_id)
+        where_clause = (
+            "id = ? AND status IN ('queued', 'running')" if only_active else "id = ?"
+        )
         with self.connection() as conn:
-            conn.execute(
-                f"UPDATE jobs SET {', '.join(updates)} WHERE id = ?",
+            cur = conn.execute(
+                f"UPDATE jobs SET {', '.join(updates)} WHERE {where_clause}",
                 params,
             )
+            return cur.rowcount > 0
 
     def finish_job(
         self,
@@ -420,17 +425,22 @@ class CatalogRepository:
         completed_items: int,
         failed_items: int,
         message: str | None = None,
-    ) -> None:
+        only_active: bool = False,
+    ) -> bool:
         """Update job completion totals and finish timestamp."""
+        where_clause = (
+            "id = ? AND status IN ('queued', 'running')" if only_active else "id = ?"
+        )
         with self.connection() as conn:
-            conn.execute(
-                """
+            cur = conn.execute(
+                f"""
                 UPDATE jobs
                 SET status = ?, completed_items = ?, failed_items = ?, message = ?, finished_at = ?
-                WHERE id = ?
+                WHERE {where_clause}
                 """,
                 (status, completed_items, failed_items, message, utc_now_iso(), job_id),
             )
+            return cur.rowcount > 0
 
     def reconcile_interrupted_jobs(self) -> int:
         """Mark orphaned queued/running jobs and export runs from prior sessions as terminated."""

@@ -1165,3 +1165,76 @@ def test_aud047_and_aud049_export_preset_switch_batch_types_resplit_and_keepaliv
             assert (r_405.getheader("Connection") or "").lower() == "close"
         finally:
             conn2.close()
+
+
+def test_aud048_and_aud049_thumb_eviction_and_cancel_job_toctou(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD-048: evict_state=True does not resurrect deleted thumbs; AUD-049: cancel_job does not clobber finished jobs."""
+    import scansieve.web.cache as cache_mod
+    from scansieve.web.cache import (
+        ProxyMemoryCache,
+        get_or_build_thumbnail,
+        invalidate_thumbnail,
+        thumb_path_for_frame,
+    )
+    from scansieve.web.jobs import BackgroundJobRunner
+
+    paths = get_app_paths(tmp_path / "race_data")
+    paths.ensure_dirs()
+
+    # 1. AUD-048: First render (gen_before == 0) races with invalidate_thumbnail(..., evict_state=True)
+    render_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def _slow_render(*_a: Any, **_kw: Any) -> bytes:
+        render_started.set()
+        allow_finish.wait(timeout=3.0)
+        return b"\xff\xd8\xff\xd9"
+
+    monkeypatch.setattr(cache_mod, "render_frame_jpeg", _slow_render)
+    fake_row = {"id": 4242, "revision": 0}
+    proxy_cache = ProxyMemoryCache()
+
+    worker = threading.Thread(
+        target=get_or_build_thumbnail,
+        args=(paths, proxy_cache, fake_row),
+        daemon=True,
+    )
+    worker.start()
+    assert render_started.wait(timeout=3.0)
+
+    invalidate_thumbnail(paths, 4242, evict_state=True)
+    allow_finish.set()
+    worker.join(timeout=3.0)
+    assert not thumb_path_for_frame(paths, 4242, revision=0).exists()
+
+    # 2. AUD-049: cancel_job() racing after worker finishes must not overwrite completed job as cancelled
+    repo = CatalogRepository(paths.db_path)
+    runner = BackgroundJobRunner(paths, repo, no_ai=True)
+    job_id = repo.create_job("scan", total_items=1, message="Scanning")
+    try:
+        orig_get_job = repo.get_job
+        calls = {"n": 0}
+
+        def _racy_get_job(jid: int) -> dict[str, Any] | None:
+            calls["n"] += 1
+            res = orig_get_job(jid)
+            if calls["n"] == 1:
+                # Simulate worker finishing right after cancel_job()'s initial get_job()
+                repo.finish_job(
+                    jid,
+                    status="completed",
+                    completed_items=1,
+                    failed_items=0,
+                    message="Done",
+                )
+            return res
+
+        monkeypatch.setattr(repo, "get_job", _racy_get_job)
+        after = runner.cancel_job(job_id)
+        assert after is not None
+        assert after["status"] == "completed"
+        assert after["message"] == "Done"
+    finally:
+        runner.shutdown()

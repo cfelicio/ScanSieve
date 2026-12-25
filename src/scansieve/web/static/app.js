@@ -459,8 +459,9 @@ async function switchView(view) {
 }
 
 async function openInspector(frameId) {
-  await flushPendingRecipeSave();
   const reqSeq = ++openInspectorSeq;
+  await flushPendingRecipeSave();
+  if (reqSeq !== openInspectorSeq) return;
   state.activeFrameId = frameId;
   state.view = "inspector";
   el.btnViewGrid.classList.remove("active");

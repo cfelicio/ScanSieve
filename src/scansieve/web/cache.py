@@ -269,12 +269,14 @@ def invalidate_thumbnail(
 ) -> None:
     state, lock = _get_thumb_lock(paths, frame_id)
     with lock:
-        state.generations[frame_id] = state.generations.get(frame_id, 0) + 1
-        _unlink_frame_thumbs(paths, frame_id)
-    if evict_state:
         with _thumb_states_guard:
-            state.locks.pop(frame_id, None)
-            state.generations.pop(frame_id, None)
+            state.generations[frame_id] = state.generations.get(frame_id, 0) + 1
+        _unlink_frame_thumbs(paths, frame_id)
+        if evict_state:
+            with _thumb_states_guard:
+                if state.locks.get(frame_id) is lock:
+                    state.locks.pop(frame_id, None)
+                    state.generations.pop(frame_id, None)
 
 
 def invalidate_thumbnails(
@@ -300,7 +302,8 @@ def get_or_build_thumbnail(
                 return tpath.read_bytes()
             except OSError:
                 pass
-        gen_before = state.generations.get(frame_id, 0)
+        with _thumb_states_guard:
+            gen_before = state.generations.get(frame_id, 0)
 
     jpeg_bytes = render_frame_jpeg(
         paths,
@@ -312,7 +315,12 @@ def get_or_build_thumbnail(
     )
 
     with lock:
-        if state.generations.get(frame_id, 0) == gen_before:
+        with _thumb_states_guard:
+            still_valid = (
+                state.locks.get(frame_id) is lock
+                and state.generations.get(frame_id, 0) == gen_before
+            )
+        if still_valid:
             tpath.parent.mkdir(parents=True, exist_ok=True)
             tmp = tpath.with_name(f".{tpath.name}.{threading.get_ident()}.tmp")
             try:

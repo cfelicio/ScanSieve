@@ -389,9 +389,10 @@ class BackgroundJobRunner:
                     completed_items=int(job.get("completed_items") or 0),
                     failed_items=int(job.get("failed_items") or 0),
                     message="Cancelled by user",
+                    only_active=True,
                 )
             else:
-                self.repo.update_job(job_id, message="Cancelling...")
+                self.repo.update_job(job_id, message="Cancelling...", only_active=True)
         elif is_live_job:
             raise JobNotCancellableError(
                 f"Job #{job_id} ({job['job_type']}) does not support cooperative cancellation yet"
@@ -404,6 +405,7 @@ class BackgroundJobRunner:
                 completed_items=int(job.get("completed_items") or 0),
                 failed_items=int(job.get("failed_items") or 0),
                 message="Cancelled by user",
+                only_active=True,
             )
 
         if mgr_to_stop is not None:
