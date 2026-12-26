@@ -203,6 +203,21 @@ function renderFilterCounts() {
   }
 }
 
+async function refreshSidebarFilterCounts() {
+  try {
+    const data = await api.fetchSummary({
+      root_id: state.rootId,
+      folder: state.folder,
+    });
+    if (data?.counts) {
+      state.counts = data.counts;
+      renderFilterCounts();
+    }
+  } catch {
+    // Non-fatal sidebar count refresh failure
+  }
+}
+
 function renderRootsTree() {
   if (!state.roots.length) {
     el.rootsTree.innerHTML = '<p class="empty-hint">No scan folders added yet.</p>';
@@ -659,6 +674,17 @@ function flushPendingRecipeSave() {
   return commitRecipeSave(frameId, payload);
 }
 
+function discardPendingRecipeSave(frameIds) {
+  const drop = new Set(frameIds);
+  if (pendingRecipeSave && drop.has(pendingRecipeSave.frameId)) {
+    clearTimeout(pendingRecipeSave.timerId);
+    pendingRecipeSave = null;
+  }
+  for (const fid of drop) {
+    recipeSaveSeqByFrame.set(fid, (recipeSaveSeqByFrame.get(fid) || 0) + 1);
+  }
+}
+
 function saveRecipeDebounced() {
   if (state.activeFrameId === null) return;
   const targetFrameId = state.activeFrameId;
@@ -718,6 +744,7 @@ async function setActiveStatus(status, advance = false) {
     if (status === "approved") payload.clear_needs_review = true;
     const updated = await api.patchFrame(targetFrameId, payload);
     syncListFrame(updated);
+    refreshSidebarFilterCounts();
     if (state.activeFrameId === updated.id) {
       state.activeFrame = updated;
       renderInspectorPanel(updated);
@@ -2247,6 +2274,7 @@ function bindEvents() {
     try {
       const updated = await api.patchFrame(targetId, { clear_needs_review: true });
       syncListFrame(updated);
+      refreshSidebarFilterCounts();
       if (state.activeFrameId === updated.id) {
         state.activeFrame = updated;
         renderInspectorPanel(updated);
@@ -2273,6 +2301,10 @@ function bindEvents() {
       previewRecipeDebounced();
       saveRecipeDebounced();
     });
+    if (input.type === "range") {
+      input.addEventListener("change", () => input.blur());
+      input.addEventListener("pointerup", () => input.blur());
+    }
   }
 
   el.btnResetRecipe.addEventListener("click", async () => {
@@ -2341,6 +2373,7 @@ function bindEvents() {
     canvasCtrl.setDeskewDeg(deg);
   });
   el.deskewSlider.addEventListener("change", async () => {
+    el.deskewSlider.blur();
     if (!state.activeFrame) return;
     const targetId = state.activeFrame.id;
     const deg = parseFloat(el.deskewSlider.value);
@@ -2354,6 +2387,7 @@ function bindEvents() {
       showToast(`Deskew update failed: ${err.message}`);
     }
   });
+  el.deskewSlider.addEventListener("pointerup", () => el.deskewSlider.blur());
   el.btnResetDeskew.addEventListener("click", async () => {
     if (!state.activeFrame) return;
     const targetId = state.activeFrame.id;
@@ -2430,6 +2464,7 @@ function bindEvents() {
   el.btnDeleteFrameBox.addEventListener("click", async () => {
     if (!state.activeFrame) return;
     const deletedId = state.activeFrame.id;
+    discardPendingRecipeSave([deletedId]);
     try {
       const res = await api.deleteFrame(deletedId);
       state.selectedIds.delete(deletedId);
@@ -2447,6 +2482,7 @@ function bindEvents() {
     if (!state.activeFrame) return;
     const srcId = state.activeFrame.source_file_id;
     const oldSibIds = (state.activeFrame.siblings || []).map((s) => s.id);
+    discardPendingRecipeSave(oldSibIds);
     try {
       const res = await api.autoResplitSource(srcId, true);
       for (const oldId of oldSibIds) state.selectedIds.delete(oldId);
@@ -2470,6 +2506,7 @@ function bindEvents() {
     try {
       const updated = await api.patchFrame(targetId, { date_iso: val });
       syncListFrame(updated);
+      refreshSidebarFilterCounts();
       if (state.activeFrameId === updated.id) {
         state.activeFrame = updated;
         renderInspectorPanel(updated);
@@ -2487,6 +2524,7 @@ function bindEvents() {
     try {
       const updated = await api.patchFrame(targetId, { date_iso: null });
       syncListFrame(updated);
+      refreshSidebarFilterCounts();
       if (state.activeFrameId === updated.id) {
         state.activeFrame = updated;
         renderInspectorPanel(updated);
@@ -2509,6 +2547,7 @@ function bindEvents() {
         date_ambiguous: false,
       });
       syncListFrame(updated);
+      refreshSidebarFilterCounts();
       if (state.activeFrameId === updated.id) {
         state.activeFrame = updated;
         renderInspectorPanel(updated);
@@ -2521,6 +2560,9 @@ function bindEvents() {
 
   el.btnApplyDateFolder.addEventListener("click", async () => {
     if (!state.activeFrame) return;
+    await flushPendingRecipeSave();
+    if (!state.activeFrame) return;
+    const targetId = state.activeFrame.id;
     const dateVal = el.dateIsoInput.value || state.activeFrame.date_iso;
     if (!dateVal) {
       showToast("Set a date first before applying to folder");
@@ -2536,6 +2578,14 @@ function bindEvents() {
       });
       showToast(`Applied ${dateVal} to ${res.updated_count} frame(s) in folder`);
       await refreshFrames();
+      if (state.activeFrameId === targetId) {
+        const updated = await api.fetchFrameDetail(targetId);
+        if (state.activeFrameId === updated.id) {
+          state.activeFrame = updated;
+          syncListFrame(updated);
+          renderInspectorPanel(updated);
+        }
+      }
     } catch (err) {
       showToast(`Folder date update failed: ${err.message}`);
     }

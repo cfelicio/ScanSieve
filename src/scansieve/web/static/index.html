@@ -557,10 +557,10 @@
             </div>
             <div>
               <label class="field-label" for="selExportCompression">Lossless Compression</label>
-              <select id="selExportCompression" class="select-input full-width">
-                <option value="adobe_deflate">Adobe Deflate (universal, recommended)</option>
+              <select id="selExportCompression" class="select-input full-width" title="Adobe Deflate and LZW work everywhere; ZSTD is smaller for Lightroom/GIMP (not Windows Photos)">
+                <option value="adobe_deflate">Adobe Deflate (recommended)</option>
                 <option value="lzw">LZW (universal)</option>
-                <option value="zstd">ZSTD (smaller; Lightroom/GIMP, not Windows Photos)</option>
+                <option value="zstd">ZSTD (Lightroom / GIMP)</option>
                 <option value="none">Uncompressed</option>
               </select>
             </div>

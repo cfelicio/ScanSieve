@@ -27,8 +27,15 @@ export function fetchRoots() {
   return requestJson("/api/roots");
 }
 
-export function fetchSummary() {
-  return requestJson("/api/summary");
+export function fetchSummary(params = {}) {
+  const qs = new URLSearchParams();
+  for (const [key, val] of Object.entries(params)) {
+    if (val !== null && val !== undefined && val !== "") {
+      qs.set(key, String(val));
+    }
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson(`/api/summary${suffix}`);
 }
 
 export function fetchFsRoots() {

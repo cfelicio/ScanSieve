@@ -118,6 +118,12 @@ def test_ui_smoke_layouts_shortcuts_modals_and_export_bounds(tmp_path: Path) -> 
             assert int(after_row["rotation_deg"]) == int(before_row["rotation_deg"])
             assert str(after_row["status"]) == str(before_row["status"])
 
+            # Approving inside Inspector must update sidebar approved count immediately (AUD-023)
+            page.click("#btnApprove")
+            page.wait_for_function(
+                "() => document.querySelector('[data-count=\"approved\"]').textContent.trim() === '1'"
+            )
+
             # Root removal must succeed without ReferenceError toast (AUD-051)
             page.keyboard.press("Escape")
             page.wait_for_selector("#gridView:not(.hidden)")

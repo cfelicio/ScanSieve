@@ -1124,9 +1124,9 @@ kbd {
 /* Toast */
 .toast {
   position: fixed;
-  top: 4.154rem;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 1.5rem;
+  right: 1.5rem;
+  max-width: calc(100vw - 3rem);
   background: #242424;
   border: 1px solid var(--border-strong);
   border-radius: 0.462rem;
@@ -1135,6 +1135,9 @@ kbd {
   z-index: 60;
   box-shadow: 0 0.462rem 1.538rem rgba(0, 0, 0, 0.55);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }
 
 /* Settings -> AI Runtime Modal */
@@ -1188,7 +1191,13 @@ kbd {
 
 .full-width {
   width: 100%;
+  max-width: 100%;
   margin-top: 0.308rem;
+}
+
+select.select-input.full-width {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ai-download-row {
