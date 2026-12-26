@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from scansieve.imaging.color import to_float32_rgb
+
 DEFAULT_INSET_PCT = 0.013
 DEFAULT_MAX_DESKEW_DEG = 5.0
 DARK_FRAME_MAX_TRIM = 0.16
@@ -38,25 +40,6 @@ class GeometryAnalysisResult:
 
     is_multiframe: bool
     frames: list[FrameGeometry]
-
-
-def _to_float32_rgb(img: np.ndarray) -> np.ndarray:
-    """Convert uint16, uint8, or float image to contiguous float32 [0.0, 1.0] RGB."""
-    if img.ndim == 2:
-        rgb = np.stack([img, img, img], axis=-1)
-    elif img.ndim == 3 and img.shape[2] >= 3:
-        rgb = img[..., :3]
-    elif img.ndim == 3 and img.shape[2] == 1:
-        ch = img[..., 0]
-        rgb = np.stack([ch, ch, ch], axis=-1)
-    else:
-        raise ValueError(f"Unsupported image shape for geometry analysis: {img.shape}")
-
-    if rgb.dtype == np.uint16:
-        return rgb.astype(np.float32) / 65535.0
-    if rgb.dtype == np.uint8:
-        return rgb.astype(np.float32) / 255.0
-    return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0)
 
 
 def _downscale_working_copy(
@@ -573,7 +556,7 @@ def detect_single_frame_crop(
     frame_index: int = 0,
 ) -> FrameGeometry:
     """Detect normalized inner crop bounds, deskew angle, and confidence for a single frame."""
-    rgb_f32 = _to_float32_rgb(img)
+    rgb_f32, _ = to_float32_rgb(img)
     work, _ = _downscale_working_copy(rgb_f32, max_edge=800)
     h, w = work.shape[:2]
 
@@ -1088,7 +1071,7 @@ def detect_multiframe_layout(
     force_split: bool = False,
 ) -> GeometryAnalysisResult:
     """Detect whether a scan contains N >= 2 discrete film frames or a single frame."""
-    rgb_f32 = _to_float32_rgb(img)
+    rgb_f32, _ = to_float32_rgb(img)
     h, w = rgb_f32.shape[:2]
     work, _ = _downscale_working_copy(rgb_f32, max_edge=1000)
     wh, ww = work.shape[:2]

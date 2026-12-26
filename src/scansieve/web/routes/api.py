@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import io
 import json
 import logging
 import math
@@ -36,7 +35,7 @@ from scansieve.export.runner import (
     preview_export_paths,
 )
 from scansieve.export.writer import get_export_capabilities
-from scansieve.imaging.color import get_srgb_icc_bytes, resize_max_edge, to_srgb_uint8
+from scansieve.imaging.color import encode_srgb_jpeg, resize_max_edge
 from scansieve.imaging.detect import detect_image_state
 from scansieve.imaging.geometry import FrameGeometry, analyze_image_geometry
 from scansieve.imaging.pipeline import FrameRecipe
@@ -557,19 +556,12 @@ class ApiRouter:
             arr_resized = resize_max_edge(arr, PREVIEW_JPEG_MAX_EDGE)
             icc_raw = src["icc_bytes"]
             icc_bytes = bytes(icc_raw) if icc_raw is not None else None
-            pil_img = to_srgb_uint8(arr_resized, icc_bytes)
-            buf = io.BytesIO()
-            pil_img.save(
-                buf,
-                format="JPEG",
-                quality=PREVIEW_JPEG_QUALITY,
-                optimize=True,
-                icc_profile=get_srgb_icc_bytes(),
-            )
             return ApiResponse(
                 status=HTTPStatus.OK,
                 content_type="image/jpeg",
-                body=buf.getvalue(),
+                body=encode_srgb_jpeg(
+                    arr_resized, icc_bytes, quality=PREVIEW_JPEG_QUALITY
+                ),
                 cache_control="no-store",
             )
 

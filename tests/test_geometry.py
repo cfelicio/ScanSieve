@@ -12,7 +12,8 @@ from scansieve.imaging.geometry import (
     detect_multiframe_layout,
     detect_single_frame_crop,
 )
-from scansieve.imaging.pipeline import FrameRecipe, render_frame
+from scansieve.imaging.pipeline import FrameRecipe
+from tests.test_detect_and_pipeline import _render_via_pipeline
 
 
 def _make_textured_scene(h: int, w: int, seed: int = 42) -> np.ndarray:
@@ -46,7 +47,7 @@ def test_single_frame_dark_rebate_crop_and_inset() -> None:
     assert 0.84 <= geom.crop_w <= 0.89
     assert 0.84 <= geom.crop_h <= 0.89
 
-    rendered = render_frame(canvas, geom, FrameRecipe(auto_levels=False))
+    rendered = _render_via_pipeline(canvas, geom, FrameRecipe(auto_levels=False))
     assert rendered.dtype == np.uint16
     assert rendered.min() > 3000  # No dark rebate pixels survived
 
@@ -89,7 +90,7 @@ def test_tilted_frame_deskew_detection_and_straightening() -> None:
     assert -5.0 <= geom.deskew_deg <= 5.0
     assert abs(geom.deskew_deg - 2.5) < 0.7
 
-    rendered = render_frame(tilted, geom, FrameRecipe(auto_levels=False))
+    rendered = _render_via_pipeline(tilted, geom, FrameRecipe(auto_levels=False))
     # Verify border-safe deskew left no black corner triangles inside the cropped frame
     corners = [
         rendered[0, 0].mean(),
@@ -146,7 +147,7 @@ def test_multiframe_4_frame_flatbed_strip_split() -> None:
     for f in res.frames:
         assert 0.16 <= f.crop_w <= 0.22
         assert 0.65 <= f.crop_h <= 0.82
-        rendered = render_frame(strip, f, FrameRecipe(auto_levels=False))
+        rendered = _render_via_pipeline(strip, f, FrameRecipe(auto_levels=False))
         assert rendered.min() > 2500
 
 
@@ -216,7 +217,7 @@ def test_dark_frame_bright_scanner_lip_sliver_cropped() -> None:
     canvas[15:585, 20:23] = 52000
 
     geom = detect_single_frame_crop(canvas)
-    rendered = render_frame(canvas, geom, FrameRecipe(auto_levels=False))
+    rendered = _render_via_pipeline(canvas, geom, FrameRecipe(auto_levels=False))
     # Bright 52000 sliver on left edge must be completely removed
     assert rendered[:, 0].max() < 26000
     assert rendered.min() > 3500

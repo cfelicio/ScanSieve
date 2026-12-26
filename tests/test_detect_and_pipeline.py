@@ -12,11 +12,26 @@ from scansieve.imaging.detect import UNINVERTED_NEGATIVE_REASON, detect_image_st
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.pipeline import (
     FrameRecipe,
+    apply_geometry_f32,
     apply_recipe,
     compute_before_after,
-    render_frame,
+    from_float32_rgb,
+    to_float32_rgb,
 )
 from tests.test_loader import build_synthetic_adobe_rgb_icc
+
+
+def _render_via_pipeline(
+    img_rgb: np.ndarray,
+    frame_geom: FrameGeometry,
+    recipe: FrameRecipe,
+    *,
+    is_bw: bool = False,
+) -> np.ndarray:
+    f32, orig_dtype = to_float32_rgb(img_rgb)
+    cropped_f32 = apply_geometry_f32(f32, frame_geom)
+    toned_f32 = apply_recipe(cropped_f32, recipe, is_bw=is_bw)
+    return from_float32_rgb(toned_f32, orig_dtype)
 
 
 def test_bw_silver_detection_neutral_and_tinted() -> None:
@@ -97,7 +112,7 @@ def test_orange_mask_uninverted_negative_detection_and_inversion() -> None:
     recipe = FrameRecipe(
         invert_negative=True, auto_levels=True, auto_wb=True, wb_strength=0.8
     )
-    inverted_u16 = render_frame(neg_u16, geom, recipe, is_bw=False)
+    inverted_u16 = _render_via_pipeline(neg_u16, geom, recipe, is_bw=False)
     assert inverted_u16.dtype == np.uint16
 
     shadow_mean = float(inverted_u16[:80, :].mean()) / 65535.0
@@ -133,7 +148,7 @@ def test_bw_mode_forces_neutral_even_with_auto_wb_and_saturation() -> None:
     recipe = FrameRecipe(
         auto_levels=True, auto_wb=True, wb_strength=1.0, warmth=0.5, saturation=0.8
     )
-    out = render_frame(arr, FrameGeometry(), recipe, is_bw=True)
+    out = _render_via_pipeline(arr, FrameGeometry(), recipe, is_bw=True)
     assert out.dtype == np.uint16
     assert np.array_equal(out[..., 0], out[..., 1])
     assert np.array_equal(out[..., 1], out[..., 2])
@@ -167,8 +182,8 @@ def test_uint16_fullres_vs_proxy_render_mathematical_parity() -> None:
         saturation=0.2,
     )
 
-    full_rendered_u16 = render_frame(full_u16, geom, recipe)
-    proxy_rendered_u16 = render_frame(proxy_u16, geom, recipe)
+    full_rendered_u16 = _render_via_pipeline(full_u16, geom, recipe)
+    proxy_rendered_u16 = _render_via_pipeline(proxy_u16, geom, recipe)
     assert full_rendered_u16.dtype == np.uint16
     assert proxy_rendered_u16.dtype == np.uint16
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import threading
 from collections import OrderedDict
@@ -10,14 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image
 
 from scansieve.config import AppPaths, THUMB_JPEG_QUALITY, THUMB_MAX_EDGE
 from scansieve.imaging.color import (
-    get_srgb_icc_bytes,
+    encode_srgb_jpeg,
     load_proxy_image,
     resize_max_edge,
-    to_srgb_uint8,
+    to_float32_rgb,
 )
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.loader import load_full_image
@@ -126,42 +124,6 @@ class ProxyMemoryCache:
             self._inflight.clear()
 
 
-def _to_f32(arr: np.ndarray) -> np.ndarray:
-    if arr.ndim == 2:
-        rgb = np.stack([arr, arr, arr], axis=-1)
-    elif arr.ndim == 3 and arr.shape[2] >= 3:
-        rgb = arr[..., :3]
-    elif arr.ndim == 3 and arr.shape[2] == 1:
-        c0 = arr[..., 0]
-        rgb = np.stack([c0, c0, c0], axis=-1)
-    else:
-        raise ValueError(f"Unsupported image shape: {arr.shape}")
-
-    if rgb.dtype == np.uint16:
-        return rgb.astype(np.float32) / 65535.0
-    if rgb.dtype == np.uint8:
-        return rgb.astype(np.float32) / 255.0
-    return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0)
-
-
-def _encode_srgb_jpeg_from_f32(
-    arr_f32: np.ndarray,
-    icc_bytes: bytes | None,
-    *,
-    quality: int = 90,
-) -> bytes:
-    pil_img: Image.Image = to_srgb_uint8(arr_f32, icc_bytes)
-    buf = io.BytesIO()
-    pil_img.save(
-        buf,
-        format="JPEG",
-        quality=quality,
-        optimize=True,
-        icc_profile=get_srgb_icc_bytes(),
-    )
-    return buf.getvalue()
-
-
 def render_frame_jpeg(
     paths: AppPaths,
     cache: ProxyMemoryCache,
@@ -182,7 +144,7 @@ def render_frame_jpeg(
     src_arr = cache.get_source_image(
         int(frame_row["source_file_id"]), proxy_abs, abs_path
     )
-    f32 = _to_f32(src_arr)
+    f32, _ = to_float32_rgb(src_arr)
 
     geom = geom_override or FrameGeometry(
         frame_index=int(frame_row["frame_index"]),
@@ -206,7 +168,7 @@ def render_frame_jpeg(
 
     icc_raw = frame_row["icc_bytes"]
     icc_bytes = bytes(icc_raw) if icc_raw is not None else None
-    return _encode_srgb_jpeg_from_f32(out_f32, icc_bytes, quality=jpeg_quality)
+    return encode_srgb_jpeg(out_f32, icc_bytes, quality=jpeg_quality)
 
 
 def thumb_path_for_frame(

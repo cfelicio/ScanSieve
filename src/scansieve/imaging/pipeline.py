@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import io
 import math
 
 import cv2
 import numpy as np
 from pydantic import BaseModel, Field
 
-from scansieve.imaging.color import get_srgb_icc_bytes, to_srgb_uint8
+from scansieve.imaging.color import encode_srgb_jpeg, rotate_image_cw, to_float32_rgb
 from scansieve.imaging.geometry import FrameGeometry
 
 
@@ -34,30 +33,6 @@ class FrameRecipe(BaseModel):
         if not raw_json or raw_json.strip() in ("", "{}"):
             return cls()
         return cls.model_validate_json(raw_json)
-
-
-def to_float32_rgb(img_rgb: np.ndarray) -> tuple[np.ndarray, np.dtype]:
-    """Convert uint16, uint8, or float32 image to float32 [0.0, 1.0] RGB, returning original dtype."""
-    orig_dtype = img_rgb.dtype
-    if img_rgb.ndim == 2:
-        rgb = np.stack([img_rgb, img_rgb, img_rgb], axis=-1)
-    elif img_rgb.ndim == 3 and img_rgb.shape[2] >= 3:
-        rgb = img_rgb[..., :3]
-    elif img_rgb.ndim == 3 and img_rgb.shape[2] == 1:
-        c0 = img_rgb[..., 0]
-        rgb = np.stack([c0, c0, c0], axis=-1)
-    else:
-        raise ValueError(f"Unsupported image shape for rendering: {img_rgb.shape}")
-
-    if orig_dtype == np.uint16:
-        return rgb.astype(np.float32) / 65535.0, orig_dtype
-    if orig_dtype == np.uint8:
-        return rgb.astype(np.float32) / 255.0, orig_dtype
-    if np.issubdtype(orig_dtype, np.floating):
-        return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0), np.dtype(
-            np.float32
-        )
-    raise TypeError(f"Unsupported pixel dtype for rendering: {orig_dtype}")
 
 
 def from_float32_rgb(arr_f32: np.ndarray, target_dtype: np.dtype) -> np.ndarray:
@@ -116,12 +91,8 @@ def apply_geometry_f32(img_f32: np.ndarray, frame_geom: FrameGeometry) -> np.nda
         cropped = img_f32[y0:y1, x0:x1]
 
     rot = int(frame_geom.rotation_deg) % 360
-    if rot == 90:
-        cropped = np.rot90(cropped, k=-1)
-    elif rot == 180:
-        cropped = np.rot90(cropped, k=2)
-    elif rot == 270:
-        cropped = np.rot90(cropped, k=1)
+    if rot in (90, 180, 270):
+        cropped = rotate_image_cw(cropped, rot)
 
     return np.ascontiguousarray(cropped, dtype=np.float32)
 
@@ -252,35 +223,6 @@ def apply_recipe(
     return np.clip(out, 0.0, 1.0).astype(np.float32, copy=False)
 
 
-def render_frame(
-    img_rgb: np.ndarray,
-    frame_geom: FrameGeometry,
-    recipe: FrameRecipe,
-    *,
-    is_bw: bool = False,
-) -> np.ndarray:
-    """Render full-res uint16 or proxy image identically via float32 crop/deskew/rotate + recipe."""
-    f32, orig_dtype = to_float32_rgb(img_rgb)
-    cropped_f32 = apply_geometry_f32(f32, frame_geom)
-    toned_f32 = apply_recipe(cropped_f32, recipe, is_bw=is_bw)
-    return from_float32_rgb(toned_f32, orig_dtype)
-
-
-def _encode_srgb_jpeg(
-    arr: np.ndarray, icc_bytes: bytes | None, quality: int = 90
-) -> bytes:
-    pil_img = to_srgb_uint8(arr, icc_bytes)
-    buf = io.BytesIO()
-    pil_img.save(
-        buf,
-        format="JPEG",
-        quality=quality,
-        optimize=True,
-        icc_profile=get_srgb_icc_bytes(),
-    )
-    return buf.getvalue()
-
-
 def compute_before_after(
     proxy_u16: np.ndarray,
     frame_geom: FrameGeometry,
@@ -296,6 +238,6 @@ def compute_before_after(
     after_f32 = apply_recipe(before_f32, recipe, is_bw=is_bw)
 
     return (
-        _encode_srgb_jpeg(before_f32, icc_bytes, quality=jpeg_quality),
-        _encode_srgb_jpeg(after_f32, icc_bytes, quality=jpeg_quality),
+        encode_srgb_jpeg(before_f32, icc_bytes, quality=jpeg_quality),
+        encode_srgb_jpeg(after_f32, icc_bytes, quality=jpeg_quality),
     )

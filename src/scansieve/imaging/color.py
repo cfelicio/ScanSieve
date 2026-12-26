@@ -40,6 +40,56 @@ def _ensure_rgb_array(arr: np.ndarray) -> np.ndarray:
     raise ValueError(f"Unsupported image shape for RGB conversion: {arr.shape}")
 
 
+def to_float32_rgb(img_rgb: np.ndarray) -> tuple[np.ndarray, np.dtype]:
+    """Convert uint16, uint8, or float32 image to float32 [0.0, 1.0] RGB, returning original dtype."""
+    orig_dtype = img_rgb.dtype
+    rgb = _ensure_rgb_array(img_rgb)
+    if orig_dtype == np.uint16:
+        return rgb.astype(np.float32) / 65535.0, orig_dtype
+    if orig_dtype == np.uint8:
+        return rgb.astype(np.float32) / 255.0, orig_dtype
+    if np.issubdtype(orig_dtype, np.floating):
+        return np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0), np.dtype(
+            np.float32
+        )
+    raise TypeError(f"Unsupported pixel dtype for rendering: {orig_dtype}")
+
+
+def rotate_image_cw(img: np.ndarray, rotation_deg: int) -> np.ndarray:
+    """Rotate image array clockwise by 0, 90, 180, or 270 degrees."""
+    rot = int(rotation_deg) % 360
+    if rot == 0:
+        return img
+    if rot == 90:
+        return np.ascontiguousarray(np.rot90(img, k=-1))
+    if rot == 180:
+        return np.ascontiguousarray(np.rot90(img, k=2))
+    if rot == 270:
+        return np.ascontiguousarray(np.rot90(img, k=1))
+    raise ValueError(
+        f"Unsupported rotation_deg {rotation_deg}; expected 0, 90, 180, or 270"
+    )
+
+
+def encode_srgb_jpeg(
+    arr: np.ndarray,
+    icc_bytes: bytes | None,
+    *,
+    quality: int = 90,
+) -> bytes:
+    """Color-manage an image array to sRGB and encode an optimized JPEG with embedded sRGB ICC."""
+    pil_img = to_srgb_uint8(arr, icc_bytes)
+    buf = io.BytesIO()
+    pil_img.save(
+        buf,
+        format="JPEG",
+        quality=quality,
+        optimize=True,
+        icc_profile=get_srgb_icc_bytes(),
+    )
+    return buf.getvalue()
+
+
 def _to_uint8_rgb(arr: np.ndarray) -> np.ndarray:
     """Convert uint16, uint8, or float32 [0, 1] RGB array into contiguous uint8 RGB."""
     rgb = _ensure_rgb_array(arr)
@@ -122,16 +172,10 @@ def generate_previews(
 
     # 1. Color-managed sRGB JPEG preview (downscaled in native bit-depth first).
     preview_arr = resize_max_edge(rgb, jpeg_max_edge)
-    preview_pil = to_srgb_uint8(preview_arr, icc_bytes)
-    jpeg_buf = io.BytesIO()
-    preview_pil.save(
-        jpeg_buf,
-        format="JPEG",
-        quality=jpeg_quality,
-        optimize=True,
-        icc_profile=get_srgb_icc_bytes(),
+    _atomic_write_bytes(
+        preview_jpeg_path,
+        encode_srgb_jpeg(preview_arr, icc_bytes, quality=jpeg_quality),
     )
-    _atomic_write_bytes(preview_jpeg_path, jpeg_buf.getvalue())
 
     # 2. Lightweight working proxy (16-bit lossless deflate TIFF, max long edge 1200 px).
     proxy_arr = resize_max_edge(rgb, proxy_max_edge)

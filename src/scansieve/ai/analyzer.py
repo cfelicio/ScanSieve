@@ -33,7 +33,12 @@ from scansieve.ai.runtime import (
 )
 from scansieve.config import AppPaths, format_duration_short, get_app_paths
 from scansieve.db.repository import CatalogRepository
-from scansieve.imaging.color import load_proxy_image, to_srgb_uint8
+from scansieve.imaging.color import (
+    load_proxy_image,
+    rotate_image_cw,
+    to_float32_rgb,
+    to_srgb_uint8,
+)
 from scansieve.imaging.geometry import FrameGeometry
 from scansieve.imaging.loader import load_full_image
 from scansieve.imaging.pipeline import FrameRecipe, apply_geometry_f32, apply_recipe
@@ -214,7 +219,7 @@ class VlmAnalysisSummary:
 
 
 # ---------------------------------------------------------------------------
-# Rotation Convention (matches scansieve.imaging.pipeline.apply_geometry_f32)
+# Rotation Convention (matches scansieve.imaging.color.rotate_image_cw)
 # ---------------------------------------------------------------------------
 # ``rotation_deg`` is the CLOCKWISE angle in degrees required to make the
 # raw cropped scan upright:
@@ -222,22 +227,6 @@ class VlmAnalysisSummary:
 #   - 90  : Top of scene points LEFT (9 o'clock)  -> rotate 90 deg CW  (np.rot90 k=-1)
 #   - 180 : Upside-down (top points DOWN, 6 o'clock) -> rotate 180 deg (np.rot90 k=2)
 #   - 270 : Top of scene points RIGHT (3 o'clock) -> rotate 270 deg CW / 90 deg CCW (np.rot90 k=1)
-
-
-def rotate_image_cw(img: np.ndarray, rotation_deg: int) -> np.ndarray:
-    """Rotate image array clockwise by 0, 90, 180, or 270 degrees (matching pipeline.py)."""
-    rot = int(rotation_deg) % 360
-    if rot == 0:
-        return img
-    if rot == 90:
-        return np.ascontiguousarray(np.rot90(img, k=-1))
-    if rot == 180:
-        return np.ascontiguousarray(np.rot90(img, k=2))
-    if rot == 270:
-        return np.ascontiguousarray(np.rot90(img, k=1))
-    raise ValueError(
-        f"Unsupported rotation_deg {rotation_deg}; expected 0, 90, 180, or 270"
-    )
 
 
 _FRAME_JSON_SCHEMA: dict[str, Any] = {
@@ -409,20 +398,7 @@ def _load_frame_working_srgb(
             src_arr = np.asarray(im.convert("RGB"), dtype=np.uint8)
         used_srgb_preview = True
 
-    if src_arr.ndim == 2:
-        src_rgb = np.stack([src_arr, src_arr, src_arr], axis=-1)
-    elif src_arr.ndim == 3 and src_arr.shape[2] == 1:
-        ch0 = src_arr[..., 0]
-        src_rgb = np.stack([ch0, ch0, ch0], axis=-1)
-    else:
-        src_rgb = src_arr[..., :3]
-
-    if src_rgb.dtype == np.uint16:
-        f32 = src_rgb.astype(np.float32) / 65535.0
-    elif src_rgb.dtype == np.uint8:
-        f32 = src_rgb.astype(np.float32) / 255.0
-    else:
-        f32 = np.clip(src_rgb.astype(np.float32), 0.0, 1.0)
+    f32, _ = to_float32_rgb(src_arr)
 
     # Always analyze at rotation_deg=0 so predicted rotation_deg is absolute relative to raw scan
     geom = FrameGeometry(

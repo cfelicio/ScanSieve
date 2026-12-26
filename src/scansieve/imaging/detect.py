@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from scansieve.imaging.color import to_srgb_uint8
+from scansieve.imaging.color import to_float32_rgb, to_srgb_uint8
 from scansieve.imaging.geometry import FrameGeometry
 
 UNINVERTED_NEGATIVE_REASON = "uninverted_negative"
@@ -53,19 +53,8 @@ def _extract_inner_crop_f32(
         srgb_pil = to_srgb_uint8(crop, icc_bytes)
         return np.asarray(srgb_pil, dtype=np.float32) / 255.0
 
-    if crop.ndim == 2:
-        crop = np.stack([crop, crop, crop], axis=-1)
-    elif crop.shape[2] == 1:
-        c0 = crop[..., 0]
-        crop = np.stack([c0, c0, c0], axis=-1)
-    else:
-        crop = crop[..., :3]
-
-    if crop.dtype == np.uint16:
-        return crop.astype(np.float32) / 65535.0
-    if crop.dtype == np.uint8:
-        return crop.astype(np.float32) / 255.0
-    return np.clip(crop.astype(np.float32, copy=False), 0.0, 1.0)
+    crop_f32, _ = to_float32_rgb(crop)
+    return crop_f32
 
 
 def detect_bw_state(crop_srgb_f32: np.ndarray) -> tuple[bool, float, float]:

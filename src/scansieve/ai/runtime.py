@@ -770,7 +770,6 @@ def download_runtime_and_model(
     total_bytes = runtime_spec.total_size_bytes + model_spec.total_size_bytes
     total_mb = max(1, total_bytes // (1024 * 1024))
 
-    own_job = job_id is None
     if job_id is None:
         job_id = catalog_repo.create_job(
             "ai_download",
@@ -910,14 +909,13 @@ def download_runtime_and_model(
         )
         return get_installed_runtime_info(app_paths, profile_id=model_spec.id)
     except Exception as exc:
-        if own_job or job_id is not None:
-            catalog_repo.finish_job(
-                job_id,
-                status="failed",
-                completed_items=min(total_mb, completed_offset // (1024 * 1024)),
-                failed_items=1,
-                message=f"{type(exc).__name__}: {exc}",
-            )
+        catalog_repo.finish_job(
+            job_id,
+            status="failed",
+            completed_items=min(total_mb, completed_offset // (1024 * 1024)),
+            failed_items=1,
+            message=f"{type(exc).__name__}: {exc}",
+        )
         raise
 
 

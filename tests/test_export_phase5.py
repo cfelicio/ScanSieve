@@ -29,7 +29,8 @@ from scansieve.export.profile import ExportProfile
 from scansieve.export.runner import retry_export_run, run_export
 from scansieve.imaging.analyze import analyze_catalog_geometry
 from scansieve.imaging.geometry import FrameGeometry
-from scansieve.imaging.pipeline import FrameRecipe, render_frame
+from scansieve.imaging.pipeline import FrameRecipe
+from tests.test_detect_and_pipeline import _render_via_pipeline
 from tests.test_geometry import _make_textured_scene
 from tests.test_loader import build_synthetic_adobe_rgb_icc, write_nikon_subifd_nef
 from tests.test_web_server import _http_json, _wait_for_jobs_idle, running_server
@@ -124,7 +125,7 @@ def test_export_16bit_zstd_icc_and_viewing_exif(
 
     assert decoded_master.dtype == np.uint16
 
-    # (b) ZSTD compression achieves exact lossless pixel identity against pipeline render_frame
+    # (b) ZSTD compression achieves exact lossless pixel identity against the shared pipeline
     detail = repo.get_frame_detail(frame_id)
     assert detail is not None
     geom = FrameGeometry(
@@ -136,7 +137,7 @@ def test_export_16bit_zstd_icc_and_viewing_exif(
         deskew_deg=detail["deskew_deg"],
         rotation_deg=detail["rotation_deg"],
     )
-    expected_u16 = render_frame(full_u16, geom, recipe, is_bw=False)
+    expected_u16 = _render_via_pipeline(full_u16, geom, recipe, is_bw=False)
     assert np.array_equal(decoded_master, expected_u16)
 
     # (c) Viewing JPEG is 8-bit sRGB with valid DateTimeOriginal EXIF tag
