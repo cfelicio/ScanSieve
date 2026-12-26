@@ -282,3 +282,72 @@ def test_config_env_strip_expanduser_runtime_tmp_and_cli_flags(
     )
     assert noai_res.exit_code == 0
     assert "ignored" in noai_res.output.lower()
+
+
+def test_repository_chunked_in_queries_exceed_1200_items(tmp_path: Path) -> None:
+    """AUD-055: Chunked IN(...) helpers handle >1,200 IDs cleanly across all repository methods."""
+    from scansieve.db.repository import CatalogRepository, utc_now_iso
+
+    repo = CatalogRepository(tmp_path / "chunk_test.db")
+    root_dir = tmp_path / "root"
+    root_dir.mkdir()
+    root_id = repo.upsert_root(root_dir)
+
+    count = 1250
+    now = utc_now_iso()
+    with repo.connection() as conn:
+        conn.executemany(
+            """
+            INSERT INTO source_files (
+                root_id, rel_path, abs_path_norm, file_size, mtime_ns, sha256_head, status
+            ) VALUES (?, ?, ?, 100, 1, 'abc', 'active')
+            """,
+            [
+                (root_id, f"f_{i:04d}.tif", str(root_dir / f"f_{i:04d}.tif"))
+                for i in range(count)
+            ],
+        )
+        sf_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM source_files ORDER BY id ASC"
+            ).fetchall()
+        ]
+        conn.executemany(
+            """
+            INSERT INTO frames (source_file_id, frame_index, updated_at, date_iso, needs_review)
+            VALUES (?, 0, ?, ?, ?)
+            """,
+            [
+                (sid, now, "1999-01-01" if i % 2 == 0 else None, 1 if i % 3 == 0 else 0)
+                for i, sid in enumerate(sf_ids)
+            ],
+        )
+        frame_ids = [
+            int(r["id"])
+            for r in conn.execute("SELECT id FROM frames ORDER BY id ASC").fetchall()
+        ]
+
+    rel_paths = [f"f_{i:04d}.tif" for i in range(count)]
+    assert repo.mark_source_files_offline(root_id, rel_paths) == count
+    assert repo.mark_source_files_active(sf_ids) == count
+
+    revs = repo.get_frame_revisions_for_sources(sf_ids)
+    assert len(revs) == count
+
+    resolved = repo.resolve_batch_frame_ids(frame_ids=frame_ids)
+    assert len(resolved) == count
+
+    updated = repo.batch_update_frames(frame_ids, status="approved")
+    assert len(updated) == count
+
+    dated_c, review_c = repo.count_dated_and_review_frames(frame_ids)
+    assert dated_c == (count + 1) // 2
+    assert review_c == (count + 2) // 3
+
+    exported = repo.list_frames_for_export(scope="selection", frame_ids=frame_ids)
+    assert len(exported) == count
+    assert (
+        repo.count_offline_frames_for_export(scope="selection", frame_ids=frame_ids)
+        == 0
+    )

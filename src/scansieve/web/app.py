@@ -325,6 +325,7 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
         return data
 
     def _serve_static(self, req_path: str, *, send_body: bool = True) -> None:
+        close_unread = self._has_request_body_headers()
         rel = "index.html" if req_path in ("", "/") else req_path.lstrip("/")
         if not rel or rel.endswith("/"):
             rel = "index.html"
@@ -337,6 +338,7 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
                 "text/plain; charset=utf-8",
                 b"Not found",
                 send_body=send_body,
+                close_connection=close_unread,
             )
             return
 
@@ -346,6 +348,7 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
                 "text/plain; charset=utf-8",
                 b"Not found",
                 send_body=send_body,
+                close_connection=close_unread,
             )
             return
 
@@ -365,6 +368,7 @@ class ScanSieveRequestHandler(BaseHTTPRequestHandler):
             data,
             cache_control=cache_ctrl,
             send_body=send_body,
+            close_connection=close_unread,
         )
 
     def _handle_request(self, method: str, *, send_body: bool = True) -> None:

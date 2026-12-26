@@ -1287,15 +1287,17 @@ class LlamaServerManager:
                     except (ProcessLookupError, PermissionError, OSError):
                         proc.kill()
                 else:
-                    try:
-                        subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                            capture_output=True,
-                            timeout=3.0,
-                            check=False,
-                        )
-                    except (OSError, subprocess.SubprocessError):
-                        proc.kill()
+                    taskkill_bin = shutil.which("taskkill")
+                    if taskkill_bin:
+                        try:
+                            subprocess.run(
+                                [taskkill_bin, "/F", "/T", "/PID", str(proc.pid)],
+                                capture_output=True,
+                                timeout=3.0,
+                                check=False,
+                            )
+                        except (OSError, subprocess.SubprocessError):
+                            proc.kill()
                     if proc.poll() is None:
                         proc.kill()
                 proc.wait(timeout=3.0)

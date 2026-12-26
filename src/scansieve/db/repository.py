@@ -14,6 +14,14 @@ from typing import Any
 
 from scansieve.db.schema import connect_db, init_schema
 
+_SQLITE_IN_CHUNK_SIZE = 500
+
+
+def _chunked[T](items: list[T], size: int = _SQLITE_IN_CHUNK_SIZE) -> Iterator[list[T]]:
+    """Yield slices of at most ``size`` items to stay safely below SQLite variable limits."""
+    for idx in range(0, len(items), size):
+        yield items[idx : idx + size]
+
 
 def utc_now_iso() -> str:
     """Return an ISO-8601 UTC timestamp string."""
@@ -125,7 +133,8 @@ class CatalogRepository:
                 "SELECT id FROM roots WHERE path = ?",
                 (norm,),
             ).fetchone()
-            assert row is not None
+            if row is None:
+                raise RuntimeError(f"Failed to retrieve upserted root for {norm}")
             return int(row["id"])
 
     def get_root_by_path(self, root_path: Path) -> sqlite3.Row | None:
@@ -298,7 +307,10 @@ class CatalogRepository:
                 "SELECT id FROM source_files WHERE root_id = ? AND rel_path = ?",
                 (payload.root_id, payload.rel_path),
             ).fetchone()
-            assert row is not None
+            if row is None:
+                raise RuntimeError(
+                    f"Failed to retrieve upserted source_file for {payload.rel_path}"
+                )
             source_file_id = int(row["id"])
 
             if payload.status == "active":
@@ -329,31 +341,37 @@ class CatalogRepository:
 
     def mark_source_files_active(self, source_file_ids: Iterable[int]) -> int:
         """Restore previously offline source files to active without re-ingesting unchanged data."""
-        ids = list(source_file_ids)
+        ids = list(dict.fromkeys(int(sid) for sid in source_file_ids))
         if not ids:
             return 0
-        placeholders = ",".join("?" for _ in ids)
+        total_updated = 0
         with self.connection() as conn:
-            cur = conn.execute(
-                f"UPDATE source_files SET status = 'active', error_message = NULL "
-                f"WHERE id IN ({placeholders}) AND status = 'offline'",
-                ids,
-            )
-            return cur.rowcount
+            for chunk in _chunked(ids):
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"UPDATE source_files SET status = 'active', error_message = NULL "
+                    f"WHERE id IN ({placeholders}) AND status = 'offline'",
+                    chunk,
+                )
+                total_updated += cur.rowcount
+        return total_updated
 
     def mark_source_files_offline(self, root_id: int, rel_paths: Iterable[str]) -> int:
         """Mark missing files under an online root as offline while preserving frame edits."""
-        paths = list(rel_paths)
+        paths = list(dict.fromkeys(rel_paths))
         if not paths:
             return 0
-        placeholders = ",".join("?" for _ in paths)
+        total_updated = 0
         with self.connection() as conn:
-            cur = conn.execute(
-                f"UPDATE source_files SET status = 'offline' "
-                f"WHERE root_id = ? AND rel_path IN ({placeholders}) AND status != 'offline'",
-                [root_id, *paths],
-            )
-            return cur.rowcount
+            for chunk in _chunked(paths):
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"UPDATE source_files SET status = 'offline' "
+                    f"WHERE root_id = ? AND rel_path IN ({placeholders}) AND status != 'offline'",
+                    [root_id, *chunk],
+                )
+                total_updated += cur.rowcount
+        return total_updated
 
     def create_job(
         self,
@@ -372,7 +390,8 @@ class CatalogRepository:
                 """,
                 (job_type, status, total_items, message, utc_now_iso()),
             )
-            assert cur.lastrowid is not None
+            if cur.lastrowid is None:
+                raise RuntimeError("Failed to create job record")
             return int(cur.lastrowid)
 
     def update_job(
@@ -628,20 +647,21 @@ class CatalogRepository:
         source_file_ids: Iterable[int],
     ) -> dict[int, dict[int, int]]:
         """Return {source_file_id: {frame_id: revision}} snapshots for optimistic geometry writes."""
-        ids = [int(sid) for sid in source_file_ids]
+        ids = list(dict.fromkeys(int(sid) for sid in source_file_ids))
         result: dict[int, dict[int, int]] = {sid: {} for sid in ids}
         if not ids:
             return result
-        placeholders = ",".join("?" for _ in ids)
         with self.connection() as conn:
-            rows = conn.execute(
-                f"SELECT id, source_file_id, revision FROM frames WHERE source_file_id IN ({placeholders})",
-                ids,
-            ).fetchall()
-        for r in rows:
-            result.setdefault(int(r["source_file_id"]), {})[int(r["id"])] = int(
-                r["revision"]
-            )
+            for chunk in _chunked(ids):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT id, source_file_id, revision FROM frames WHERE source_file_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    result.setdefault(int(r["source_file_id"]), {})[int(r["id"])] = int(
+                        r["revision"]
+                    )
         return result
 
     def apply_geometry_analysis(
@@ -1213,16 +1233,19 @@ class CatalogRepository:
     ) -> list[int]:
         """Resolve target frame IDs either explicitly or by root/folder scope."""
         if frame_ids is not None:
-            clean_ids = [int(fid) for fid in frame_ids]
+            clean_ids = list(dict.fromkeys(int(fid) for fid in frame_ids))
             if not clean_ids:
                 return []
-            placeholders = ",".join("?" for _ in clean_ids)
+            matched: set[int] = set()
             with self.connection() as conn:
-                rows = conn.execute(
-                    f"SELECT id FROM frames WHERE id IN ({placeholders}) ORDER BY id ASC",
-                    clean_ids,
-                ).fetchall()
-            return [int(r["id"]) for r in rows]
+                for chunk in _chunked(clean_ids):
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT id FROM frames WHERE id IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                    matched.update(int(r["id"]) for r in rows)
+            return sorted(matched)
 
         if root_id is not None or folder is not None:
             where_sql, params = self._build_frame_where(
@@ -1261,11 +1284,11 @@ class CatalogRepository:
         only_undated: bool = False,
     ) -> list[int]:
         """Apply a batch mutation transactionally across target frame IDs."""
-        if not target_ids:
+        clean_target_ids = list(dict.fromkeys(int(fid) for fid in target_ids))
+        if not clean_target_ids:
             return []
 
         now = utc_now_iso()
-        placeholders = ",".join("?" for _ in target_ids)
         set_parts: list[str] = ["updated_at = ?", "revision = revision + 1"]
         params: list[Any] = [now]
         extra_where = ""
@@ -1297,19 +1320,23 @@ class CatalogRepository:
             if only_undated:
                 extra_where = " AND (date_iso IS NULL OR date_iso = '')"
 
+        affected_ids: list[int] = []
         with self.connection() as conn:
-            rows = conn.execute(
-                f"SELECT id FROM frames WHERE id IN ({placeholders}){extra_where}",
-                target_ids,
-            ).fetchall()
-            affected_ids = [int(r["id"]) for r in rows]
-            if not affected_ids:
-                return []
-            aff_placeholders = ",".join("?" for _ in affected_ids)
-            conn.execute(
-                f"UPDATE frames SET {', '.join(set_parts)} WHERE id IN ({aff_placeholders})",
-                [*params, *affected_ids],
-            )
+            for chunk in _chunked(clean_target_ids):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT id FROM frames WHERE id IN ({placeholders}){extra_where}",
+                    chunk,
+                ).fetchall()
+                chunk_affected = [int(r["id"]) for r in rows]
+                if not chunk_affected:
+                    continue
+                aff_placeholders = ",".join("?" for _ in chunk_affected)
+                conn.execute(
+                    f"UPDATE frames SET {', '.join(set_parts)} WHERE id IN ({aff_placeholders})",
+                    [*params, *chunk_affected],
+                )
+                affected_ids.extend(chunk_affected)
         return affected_ids
 
     def add_virtual_frame(
@@ -1374,6 +1401,8 @@ class CatalogRepository:
                     now,
                 ),
             )
+            if cur.lastrowid is None:
+                raise RuntimeError("Failed to insert virtual frame")
             new_id = int(cur.lastrowid)
             count_row = conn.execute(
                 "SELECT COUNT(*) AS c FROM frames WHERE source_file_id = ?",
@@ -1385,7 +1414,8 @@ class CatalogRepository:
                 (is_multi, source_file_id),
             )
         detail = self.get_frame_detail(new_id)
-        assert detail is not None
+        if detail is None:
+            raise RuntimeError(f"Failed to load inserted virtual frame {new_id}")
         return detail
 
     def delete_virtual_frame(self, frame_id: int) -> tuple[int, list[dict[str, Any]]]:
@@ -1482,28 +1512,62 @@ class CatalogRepository:
         if not folder_keys:
             return []
         root_ids = sorted({rid for rid, _ in folder_keys})
-        placeholders = ",".join("?" for _ in root_ids)
+        matched: list[sqlite3.Row] = []
         with self.connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT f.id, f.source_file_id, f.frame_index,
-                       f.date_raw_text, f.date_iso, f.date_source,
-                       f.date_ambiguous, f.date_confidence,
-                       f.needs_review, f.review_reasons_json,
-                       f.vlm_notes, f.vlm_analyzed_at, f.revision,
-                       sf.root_id, sf.rel_path
-                FROM frames f
-                JOIN source_files sf ON sf.id = f.source_file_id
-                WHERE sf.status = 'active' AND sf.root_id IN ({placeholders})
-                ORDER BY sf.root_id ASC, sf.rel_path ASC, f.frame_index ASC
-                """,
-                root_ids,
-            ).fetchall()
-        return [
-            r
-            for r in rows
-            if (int(r["root_id"]), self._folder_of(str(r["rel_path"]))) in folder_keys
-        ]
+            for chunk in _chunked(root_ids):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT f.id, f.source_file_id, f.frame_index,
+                           f.date_raw_text, f.date_iso, f.date_source,
+                           f.date_ambiguous, f.date_confidence,
+                           f.needs_review, f.review_reasons_json,
+                           f.vlm_notes, f.vlm_analyzed_at, f.revision,
+                           sf.root_id, sf.rel_path
+                    FROM frames f
+                    JOIN source_files sf ON sf.id = f.source_file_id
+                    WHERE sf.status = 'active' AND sf.root_id IN ({placeholders})
+                    ORDER BY sf.root_id ASC, sf.rel_path ASC, f.frame_index ASC
+                    """,
+                    chunk,
+                ).fetchall()
+                matched.extend(
+                    r
+                    for r in rows
+                    if (int(r["root_id"]), self._folder_of(str(r["rel_path"])))
+                    in folder_keys
+                )
+        matched.sort(
+            key=lambda r: (int(r["root_id"]), str(r["rel_path"]), int(r["frame_index"]))
+        )
+        return matched
+
+    def count_dated_and_review_frames(
+        self, frame_ids: Iterable[int]
+    ) -> tuple[int, int]:
+        """Return (dated_count, needs_review_count) for the given frame IDs."""
+        ids = list(dict.fromkeys(int(fid) for fid in frame_ids))
+        if not ids:
+            return 0, 0
+        dated = 0
+        needs_review = 0
+        with self.connection() as conn:
+            for chunk in _chunked(ids):
+                placeholders = ",".join("?" for _ in chunk)
+                row = conn.execute(
+                    f"""
+                    SELECT
+                        SUM(CASE WHEN date_iso IS NOT NULL THEN 1 ELSE 0 END) AS dated_c,
+                        SUM(CASE WHEN needs_review = 1 THEN 1 ELSE 0 END) AS review_c
+                    FROM frames
+                    WHERE id IN ({placeholders})
+                    """,
+                    chunk,
+                ).fetchone()
+                if row is not None:
+                    dated += int(row["dated_c"] or 0)
+                    needs_review += int(row["review_c"] or 0)
+        return dated, needs_review
 
     def apply_vlm_frame_result(
         self,
@@ -1699,6 +1763,36 @@ class CatalogRepository:
         folder: str | None = None,
     ) -> int:
         """Count matching frames whose parent source root is currently offline."""
+        if scope == "selection":
+            clean_ids = list(dict.fromkeys(int(fid) for fid in (frame_ids or [])))
+            if not clean_ids:
+                return 0
+            total = 0
+            with self.connection() as conn:
+                for chunk in _chunked(clean_ids):
+                    built = self._build_export_where(
+                        scope=scope,
+                        frame_ids=chunk,
+                        root_id=root_id,
+                        folder=folder,
+                        online_only=False,
+                    )
+                    if built is None:
+                        continue
+                    where_sql, params = built
+                    row = conn.execute(
+                        f"""
+                        SELECT COUNT(*) AS c
+                        FROM frames f
+                        JOIN source_files sf ON sf.id = f.source_file_id
+                        JOIN roots r ON r.id = sf.root_id
+                        WHERE {where_sql}
+                        """,
+                        params,
+                    ).fetchone()
+                    total += int(row["c"] if row is not None else 0)
+            return total
+
         built = self._build_export_where(
             scope=scope,
             frame_ids=frame_ids,
@@ -1731,6 +1825,49 @@ class CatalogRepository:
         folder: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return active online frame + source records matching an export scope."""
+        if scope == "selection":
+            clean_ids = list(dict.fromkeys(int(fid) for fid in (frame_ids or [])))
+            if not clean_ids:
+                return []
+            results: list[dict[str, Any]] = []
+            with self.connection() as conn:
+                for chunk in _chunked(clean_ids):
+                    built = self._build_export_where(
+                        scope=scope,
+                        frame_ids=chunk,
+                        root_id=root_id,
+                        folder=folder,
+                        online_only=True,
+                    )
+                    if built is None:
+                        continue
+                    where_sql, params = built
+                    rows = conn.execute(
+                        f"""
+                        SELECT f.*,
+                               sf.root_id, sf.rel_path, sf.abs_path_norm, sf.icc_bytes,
+                               sf.scanner_make, sf.scanner_model, sf.scanner_software,
+                               sf.scan_datetime, sf.dpi_x, sf.dpi_y, sf.is_multiframe,
+                               r.label AS root_label,
+                               (SELECT COUNT(*) FROM frames f2 WHERE f2.source_file_id = f.source_file_id) AS frame_count
+                        FROM frames f
+                        JOIN source_files sf ON sf.id = f.source_file_id
+                        JOIN roots r ON r.id = sf.root_id
+                        WHERE {where_sql}
+                        """,
+                        params,
+                    ).fetchall()
+                    results.extend(dict(r) for r in rows)
+            results.sort(
+                key=lambda r: (
+                    int(r["root_id"]),
+                    str(r["rel_path"]),
+                    int(r["frame_index"]),
+                    int(r["id"]),
+                )
+            )
+            return results
+
         built = self._build_export_where(
             scope=scope,
             frame_ids=frame_ids,
@@ -1780,7 +1917,8 @@ class CatalogRepository:
                 """,
                 (destination_path, profile_json, status, len(planned_items), now),
             )
-            assert cur.lastrowid is not None
+            if cur.lastrowid is None:
+                raise RuntimeError("Failed to create export run record")
             run_id = int(cur.lastrowid)
             conn.executemany(
                 """

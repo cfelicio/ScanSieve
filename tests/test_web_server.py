@@ -1238,3 +1238,17 @@ def test_aud048_and_aud049_thumb_eviction_and_cancel_job_toctou(
         assert after["message"] == "Done"
     finally:
         runner.shutdown()
+
+
+def test_static_get_with_unread_body_closes_connection(tmp_path: Path) -> None:
+    """AUD-057: Static GET/HEAD with unread Content-Length must set Connection: close."""
+    with running_server(tmp_path / "data") as (_, port):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request("GET", "/", body=b"unused")
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 200
+            assert (resp.getheader("Connection") or "").lower() == "close"
+        finally:
+            conn.close()

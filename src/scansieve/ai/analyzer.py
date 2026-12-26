@@ -1567,20 +1567,9 @@ def analyze_catalog_vlm(
             confidence_threshold=eff_threshold,
         )
         if analyzed_frame_ids:
-            re_dated = 0
-            re_review = 0
-            with repo.connection() as conn:
-                placeholders = ",".join("?" for _ in analyzed_frame_ids)
-                for cnt_row in conn.execute(
-                    f"SELECT date_iso, needs_review FROM frames WHERE id IN ({placeholders})",
-                    analyzed_frame_ids,
-                ).fetchall():
-                    if cnt_row["date_iso"] is not None:
-                        re_dated += 1
-                    if bool(cnt_row["needs_review"]):
-                        re_review += 1
-            dated_frames = re_dated
-            needs_review_frames = re_review
+            dated_frames, needs_review_frames = repo.count_dated_and_review_frames(
+                analyzed_frame_ids
+            )
 
         if was_cancelled:
             repo.finish_job(
