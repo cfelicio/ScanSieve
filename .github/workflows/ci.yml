@@ -53,10 +53,11 @@ jobs:
           node-version: "22"
 
       - name: Check JS syntax
+        shell: bash
         run: |
-          node --check src/scansieve/web/static/api.js
-          node --check src/scansieve/web/static/canvas.js
-          node --check src/scansieve/web/static/app.js
+          for f in src/scansieve/web/static/*.js; do
+            node --check "$f"
+          done
 
       - name: Run pytest suite
         run: pytest -q
