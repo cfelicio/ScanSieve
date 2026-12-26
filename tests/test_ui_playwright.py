@@ -118,6 +118,22 @@ def test_ui_smoke_layouts_shortcuts_modals_and_export_bounds(tmp_path: Path) -> 
             assert int(after_row["rotation_deg"]) == int(before_row["rotation_deg"])
             assert str(after_row["status"]) == str(before_row["status"])
 
+            # Root removal must succeed without ReferenceError toast (AUD-051)
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#gridView:not(.hidden)")
+            page.locator('#rootsTree button[aria-label^="Remove "]').first.click()
+            page.wait_for_selector("#confirmModal:not(.hidden)")
+            page.click("#btnConfirmProceed")
+            page.wait_for_selector("#toast:not(.hidden)")
+            toast_text = page.locator("#toast").inner_text()
+            assert "Removed" in toast_text, (
+                f"Unexpected root removal toast: {toast_text}"
+            )
+            assert "refreshGeometryStatus" not in toast_text
+            assert (
+                "No scan folders added yet." in page.locator("#rootsTree").inner_text()
+            )
+
             browser.close()
     finally:
         srv.shutdown()

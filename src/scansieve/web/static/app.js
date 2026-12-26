@@ -281,7 +281,7 @@ function renderRootsTree() {
             }
           }
           state.selectedIds.clear();
-          await Promise.all([refreshRoots(), refreshFrames(), refreshGeometryStatus()]);
+          await Promise.all([refreshRoots(), refreshFrames(), refreshAiStatus()]);
           showToast(`Removed "${label}" from catalog (original files untouched)`);
         },
       });
