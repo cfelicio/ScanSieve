@@ -91,6 +91,7 @@ function cacheElements() {
     "aiDownloadLabel", "aiDownloadPct", "aiDownloadFill", "aiDownloadMsg",
     "aiAnalyzeProgressWrap", "aiAnalyzeLabel", "aiAnalyzePct", "aiAnalyzeFill", "aiAnalyzeMsg", "btnCancelAiJob",
     "aiExternalSection", "inpAiEndpointUrl", "inpAiExternalModel",
+    "inpAiExternalApiKey", "btnAiClearApiKey", "aiApiKeyStatus",
     "inpAiThreshold", "selAiDateFormat", "chkAiCornerZoom", "chkAiReanalyze", "aiSettingsError",
     "btnAiSaveSettings", "btnAiRunAnalysis",
     "setupWizardModal", "btnWizClose", "wizWarningBanner", "wizHardwareSummary",
@@ -1253,11 +1254,37 @@ function openConfirmDialog({ title, body, confirmLabel = "Continue", onConfirm }
   openModal("confirmModal");
 }
 
+function formatGiB(bytes) {
+  return `${(Number(bytes || 0) / (1024 ** 3)).toFixed(1)} GiB`;
+}
+
+function populateAiModelDropdowns(manifest) {
+  const models = manifest?.models;
+  if (!Array.isArray(models) || models.length === 0) return;
+  const targets = [el.selAiModelProfile, el.wizSelModelProfile].filter(Boolean);
+  for (const selectEl of targets) {
+    const prevValue = selectEl.value;
+    selectEl.innerHTML = "";
+    for (const m of models) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      const sizeStr = formatGiB(m.total_size_bytes);
+      const vramStr = m.vram_estimate_gb ? `${m.vram_estimate_gb} GB VRAM` : "";
+      opt.textContent = `${m.name} (~${sizeStr}${vramStr ? `, ${vramStr}` : ""})`;
+      selectEl.appendChild(opt);
+    }
+    if (prevValue && models.some((m) => m.id === prevValue)) {
+      selectEl.value = prevValue;
+    }
+  }
+}
+
 async function refreshAiStatus(preserveForm = false) {
   el.aiSettingsError.classList.add("hidden");
   try {
     const st = await api.fetchAiStatus();
     state.aiStatus = st;
+    populateAiModelDropdowns(st.manifest);
     const hw = st.hardware || {};
     const inst = st.installed || {};
     const cfg = st.settings || {};
@@ -1296,10 +1323,17 @@ async function refreshAiStatus(preserveForm = false) {
       el.selAiModelProfile.value = cfg.model_profile || "default";
       el.inpAiEndpointUrl.value = cfg.external_base_url || "";
       el.inpAiExternalModel.value = cfg.external_model || "";
+      el.inpAiExternalApiKey.value = "";
       el.inpAiThreshold.value = String(cfg.confidence_threshold ?? 0.80);
       el.selAiDateFormat.value = cfg.date_format || "auto";
       el.chkAiCornerZoom.checked = cfg.corner_zoom !== false;
     }
+
+    const hasKey = Boolean(cfg.has_external_api_key);
+    el.btnAiClearApiKey.classList.toggle("hidden", !hasKey);
+    el.aiApiKeyStatus.textContent = hasKey
+      ? "A saved API key is stored in local settings (leave field blank to keep it)."
+      : "No API key stored.";
 
     const unanalyzed = st.unanalyzed_count ?? 0;
     el.btnAiRunAnalysis.textContent = unanalyzed > 0
@@ -1323,7 +1357,7 @@ function readAiSettingsPayload() {
   const mode = el.chkAiDisabled.checked
     ? "disabled"
     : (el.chkAiExternalMode.checked ? "external" : "managed");
-  return {
+  const payload = {
     mode,
     backend: el.selAiBackend.value,
     model_profile: el.selAiModelProfile.value,
@@ -1333,6 +1367,11 @@ function readAiSettingsPayload() {
     date_format: el.selAiDateFormat.value || "auto",
     corner_zoom: el.chkAiCornerZoom.checked,
   };
+  const enteredKey = el.inpAiExternalApiKey.value.trim();
+  if (enteredKey) {
+    payload.external_api_key = enteredKey;
+  }
+  return payload;
 }
 
 let activeRetryRunId = null;
@@ -2084,6 +2123,19 @@ function bindEvents() {
       await api.saveAiSettings(readAiSettingsPayload());
       await refreshAiStatus();
       showToast("AI settings saved");
+    } catch (err) {
+      el.aiSettingsError.textContent = err.message;
+      el.aiSettingsError.classList.remove("hidden");
+    }
+  });
+
+  el.btnAiClearApiKey.addEventListener("click", async () => {
+    el.aiSettingsError.classList.add("hidden");
+    try {
+      await api.saveAiSettings({ clear_external_api_key: true });
+      el.inpAiExternalApiKey.value = "";
+      await refreshAiStatus(true);
+      showToast("Saved external API key cleared");
     } catch (err) {
       el.aiSettingsError.textContent = err.message;
       el.aiSettingsError.classList.remove("hidden");

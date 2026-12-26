@@ -468,6 +468,12 @@
           <input id="inpAiEndpointUrl" class="text-input" type="url" placeholder="http://127.0.0.1:8080/v1" />
           <label class="field-label" for="inpAiExternalModel">Model Name</label>
           <input id="inpAiExternalModel" class="text-input" type="text" placeholder="e.g. Qwen2.5-VL-7B-Instruct" />
+          <label class="field-label" for="inpAiExternalApiKey">API Key (optional)</label>
+          <div class="path-input-row">
+            <input id="inpAiExternalApiKey" class="text-input" type="password" autocomplete="off" placeholder="Optional Bearer token (leave blank to keep saved)" />
+            <button id="btnAiClearApiKey" class="btn btn-ghost btn-sm hidden" type="button">Clear Key</button>
+          </div>
+          <div id="aiApiKeyStatus" class="muted-val"></div>
         </div>
 
         <div class="ai-options-row">

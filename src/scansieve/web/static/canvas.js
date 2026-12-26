@@ -718,13 +718,23 @@ export class ReviewCanvasController {
       (e) => {
         if (this.mode !== "compare") return;
         e.preventDefault();
+        const pt = this._canvasPoint(e);
         const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-        this.zoomScale = clamp(this.zoomScale * factor, 0.5, 6.0);
-        this.zoomMode = Math.abs(this.zoomScale - 1.0) < 0.05 ? "fit" : "custom";
-        if (this.zoomMode === "fit") {
+        const prevScale = this.zoomScale;
+        const nextScale = clamp(prevScale * factor, 0.5, 6.0);
+        if (Math.abs(nextScale - 1.0) < 0.05) {
           this.zoomScale = 1.0;
+          this.zoomMode = "fit";
           this.panX = 0;
           this.panY = 0;
+        } else {
+          const ratio = nextScale / prevScale;
+          const dx = pt.x - (this.viewW * 0.5 + this.panX);
+          const dy = pt.y - (this.viewH * 0.5 + this.panY);
+          this.panX -= dx * (ratio - 1);
+          this.panY -= dy * (ratio - 1);
+          this.zoomScale = nextScale;
+          this.zoomMode = "custom";
         }
         this.draw();
       },
