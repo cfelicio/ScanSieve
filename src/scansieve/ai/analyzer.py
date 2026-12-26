@@ -2,27 +2,27 @@
 
 from __future__ import annotations
 
-import base64
-import datetime as dt
-import io
 import json
 import logging
-import re
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-from collections import Counter
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
-from pydantic import BaseModel, Field, field_validator, model_validator
+from PIL import Image
 
+from scansieve.ai.dates import (
+    DEFAULT_CONFIDENCE_THRESHOLD,
+    MAX_ROLL_DATE_SPAN_DAYS,
+    REVIEW_REASON_AMBIGUOUS_DATE,
+    _resolve_single_frame_date,
+    disambiguate_roll_dates,
+    expand_two_digit_year,
+    infer_date_candidates,
+    is_valid_calendar_date,
+)
 from scansieve.ai.runtime import (
     AiRuntimeSettings,
     LlamaServerManager,
@@ -30,6 +30,29 @@ from scansieve.ai.runtime import (
     get_installed_runtime_info,
     load_ai_settings,
     validate_http_url,
+)
+from scansieve.ai.vlm_client import (
+    _CORNER_JSON_SCHEMA,
+    _CORNER_SYSTEM_PROMPT,
+    _DATE_FORMAT_HINTS,
+    _FRAME_JSON_SCHEMA,
+    _ORIENTATION_GRID_PROMPT,
+    _ORIENTATION_GRID_SCHEMA,
+    _PANEL_TO_ROTATION_CW,
+    _SYSTEM_PROMPT,
+    _VLM_OPENER,
+    MAX_VLM_RESPONSE_BYTES,
+    CornerDateResponse,
+    OrientationGridResponse,
+    VlmFrameResponse,
+    _encode_pil_jpeg_b64,
+    _post_chat_completion,
+    _redact_error_text,
+    _SafeVlmRedirectHandler,
+    _url_origin,
+    build_orientation_grid_image,
+    crop_corner_for_zoom,
+    remap_corner_cw,
 )
 from scansieve.config import AppPaths, format_duration_short, get_app_paths
 from scansieve.db.repository import CatalogRepository
@@ -48,11 +71,8 @@ logger = logging.getLogger(__name__)
 
 VLM_MAX_EDGE = 1536
 CORNER_ZOOM_THRESHOLD = 0.85
-DEFAULT_CONFIDENCE_THRESHOLD = 0.80
-MAX_ROLL_DATE_SPAN_DAYS = 366
 
 REVIEW_REASON_LOW_ROTATION = "low_rotation_confidence"
-REVIEW_REASON_AMBIGUOUS_DATE = "ambiguous_date"
 REVIEW_REASON_BLANK_CORRUPT = "blank_or_corrupt"
 _VLM_MANAGED_REASONS = frozenset(
     {
@@ -62,145 +82,36 @@ _VLM_MANAGED_REASONS = frozenset(
     }
 )
 
-
-_DIRECTION_TO_ROTATION_CW: dict[str, int] = {
-    "up": 0,
-    "left": 90,
-    "down": 180,
-    "right": 270,
-}
-
-
-def _normalize_confidence(val: Any) -> Any:
-    """Normalize VLM confidence values, converting 0-100 percentages to [0.0, 1.0]."""
-    if val is None:
-        return 0.0
-    if isinstance(val, str):
-        s = val.strip().rstrip("%").strip()
-        if not s:
-            return 0.0
-        try:
-            val = float(s)
-        except ValueError:
-            return val
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
-        f = float(val)
-        if 1.0 < f <= 100.0:
-            f = f / 100.0
-        return max(0.0, min(1.0, f))
-    return val
-
-
-class VlmFrameResponse(BaseModel):
-    """Structured JSON output returned by the Vision-Language Model for one frame."""
-
-    orientation_cue: str | None = None
-    scene_top_direction: Literal["up", "left", "down", "right", "unclear"] | None = None
-    rotation_deg: Literal[0, 90, 180, 270] = 0
-    rotation_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    has_date_stamp: bool = False
-    raw_date_text: str | None = None
-    stamp_corner: (
-        Literal["bottom_right", "bottom_left", "top_right", "top_left"] | None
-    ) = None
-    parsed_year: int | None = None
-    parsed_month: int | None = None
-    parsed_day: int | None = None
-    date_ambiguous: bool = False
-    date_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    is_blank_or_corrupt: bool = False
-    notes: str | None = None
-
-    @field_validator(
-        "orientation_cue", "raw_date_text", "notes", "stamp_corner", mode="before"
-    )
-    @classmethod
-    def _clean_optional_str(cls, val: Any) -> str | None:
-        if val is None:
-            return None
-        text = str(val).strip()
-        return text if text else None
-
-    @field_validator("rotation_deg", mode="before")
-    @classmethod
-    def _clean_rotation_deg(cls, val: Any) -> Any:
-        if isinstance(val, str) and val.strip().lstrip("-").isdigit():
-            return int(val.strip()) % 360
-        return val
-
-    @field_validator("rotation_confidence", "date_confidence", mode="before")
-    @classmethod
-    def _clean_confidence(cls, val: Any) -> Any:
-        return _normalize_confidence(val)
-
-    @model_validator(mode="after")
-    def _sync_rotation_from_direction(self) -> VlmFrameResponse:
-        # Derive CW correction deterministically from scene_top_direction when present
-        # so 90 vs 270 mental-rotation sign inversions cannot occur.
-        if self.scene_top_direction in _DIRECTION_TO_ROTATION_CW:
-            self.rotation_deg = _DIRECTION_TO_ROTATION_CW[self.scene_top_direction]  # type: ignore[assignment]
-        return self
-
-
-_CORNERS_CW: tuple[str, ...] = ("top_left", "top_right", "bottom_right", "bottom_left")
-_PANEL_TO_ROTATION_CW: dict[str, int] = {"A": 0, "B": 90, "C": 180, "D": 270}
-
-
-class CornerDateResponse(BaseModel):
-    """Structured JSON output from the targeted high-res corner zoom date query."""
-
-    has_date_stamp: bool = False
-    raw_date_text: str | None = None
-    parsed_year: int | None = None
-    parsed_month: int | None = None
-    parsed_day: int | None = None
-    date_ambiguous: bool = False
-    date_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-
-    @field_validator("raw_date_text", mode="before")
-    @classmethod
-    def _clean_optional_str(cls, val: Any) -> str | None:
-        if val is None:
-            return None
-        text = str(val).strip()
-        return text if text else None
-
-    @field_validator("date_confidence", mode="before")
-    @classmethod
-    def _clean_confidence(cls, val: Any) -> Any:
-        return _normalize_confidence(val)
-
-
-class OrientationGridResponse(BaseModel):
-    """Structured JSON output from the 2x2 candidate rotation verification grid."""
-
-    reason: str | None = None
-    upright_panel: Literal["A", "B", "C", "D", "unclear"] = "unclear"
-    confidence: float = Field(default=0.85, ge=0.0, le=1.0)
-
-    @field_validator("reason", mode="before")
-    @classmethod
-    def _clean_reason(cls, val: Any) -> str | None:
-        if val is None:
-            return None
-        text = str(val).strip()
-        return text if text else None
-
-    @field_validator("upright_panel", mode="before")
-    @classmethod
-    def _clean_panel(cls, val: Any) -> Any:
-        if isinstance(val, str):
-            s = val.strip()
-            if s.upper() in ("A", "B", "C", "D"):
-                return s.upper()
-            if s.lower() == "unclear":
-                return "unclear"
-        return val
-
-    @field_validator("confidence", mode="before")
-    @classmethod
-    def _clean_confidence(cls, val: Any) -> Any:
-        return _normalize_confidence(val)
+__all__ = [
+    "CORNER_ZOOM_THRESHOLD",
+    "DEFAULT_CONFIDENCE_THRESHOLD",
+    "MAX_ROLL_DATE_SPAN_DAYS",
+    "MAX_VLM_RESPONSE_BYTES",
+    "REVIEW_REASON_AMBIGUOUS_DATE",
+    "REVIEW_REASON_BLANK_CORRUPT",
+    "REVIEW_REASON_LOW_ROTATION",
+    "VLM_MAX_EDGE",
+    "CornerDateResponse",
+    "OrientationGridResponse",
+    "VlmAnalysisSummary",
+    "VlmFrameResponse",
+    "_SafeVlmRedirectHandler",
+    "_VLM_OPENER",
+    "_post_chat_completion",
+    "_redact_error_text",
+    "_resolve_single_frame_date",
+    "_url_origin",
+    "analyze_catalog_vlm",
+    "analyze_single_frame",
+    "build_orientation_grid_image",
+    "crop_corner_for_zoom",
+    "disambiguate_roll_dates",
+    "expand_two_digit_year",
+    "infer_date_candidates",
+    "is_valid_calendar_date",
+    "remap_corner_cw",
+    "rotate_image_cw",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,161 +127,6 @@ class VlmAnalysisSummary:
     roll_resolved_frames: int
     needs_review_frames: int
     elapsed_ms: float
-
-
-# ---------------------------------------------------------------------------
-# Rotation Convention (matches scansieve.imaging.color.rotate_image_cw)
-# ---------------------------------------------------------------------------
-# ``rotation_deg`` is the CLOCKWISE angle in degrees required to make the
-# raw cropped scan upright:
-#   - 0   : Already upright (top of scene / heads point UP, 12 o'clock)
-#   - 90  : Top of scene points LEFT (9 o'clock)  -> rotate 90 deg CW  (np.rot90 k=-1)
-#   - 180 : Upside-down (top points DOWN, 6 o'clock) -> rotate 180 deg (np.rot90 k=2)
-#   - 270 : Top of scene points RIGHT (3 o'clock) -> rotate 270 deg CW / 90 deg CCW (np.rot90 k=1)
-
-
-_FRAME_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "orientation_cue": {"type": ["string", "null"]},
-        "scene_top_direction": {
-            "type": "string",
-            "enum": ["up", "left", "down", "right", "unclear"],
-        },
-        "rotation_deg": {"type": "integer", "enum": [0, 90, 180, 270]},
-        "rotation_confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-        "has_date_stamp": {"type": "boolean"},
-        "raw_date_text": {"type": ["string", "null"]},
-        "stamp_corner": {
-            "type": ["string", "null"],
-            "enum": ["bottom_right", "bottom_left", "top_right", "top_left", None],
-        },
-        "parsed_year": {"type": ["integer", "null"]},
-        "parsed_month": {"type": ["integer", "null"]},
-        "parsed_day": {"type": ["integer", "null"]},
-        "date_ambiguous": {"type": "boolean"},
-        "date_confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-        "is_blank_or_corrupt": {"type": "boolean"},
-        "notes": {"type": ["string", "null"]},
-    },
-    "required": [
-        "orientation_cue",
-        "scene_top_direction",
-        "rotation_deg",
-        "rotation_confidence",
-        "has_date_stamp",
-        "raw_date_text",
-        "stamp_corner",
-        "parsed_year",
-        "parsed_month",
-        "parsed_day",
-        "date_ambiguous",
-        "date_confidence",
-        "is_blank_or_corrupt",
-        "notes",
-    ],
-}
-
-_CORNER_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "has_date_stamp": {"type": "boolean"},
-        "raw_date_text": {"type": ["string", "null"]},
-        "parsed_year": {"type": ["integer", "null"]},
-        "parsed_month": {"type": ["integer", "null"]},
-        "parsed_day": {"type": ["integer", "null"]},
-        "date_ambiguous": {"type": "boolean"},
-        "date_confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-    },
-    "required": [
-        "has_date_stamp",
-        "raw_date_text",
-        "parsed_year",
-        "parsed_month",
-        "parsed_day",
-        "date_ambiguous",
-        "date_confidence",
-    ],
-}
-
-_ORIENTATION_GRID_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "reason": {"type": ["string", "null"]},
-        "upright_panel": {"type": "string", "enum": ["A", "B", "C", "D", "unclear"]},
-        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-    },
-    "required": ["reason", "upright_panel", "confidence"],
-}
-
-_ORIENTATION_GRID_PROMPT = (
-    "You are comparing 4 rotated views of the SAME digitized photo arranged in a 2x2 grid:\n"
-    "- Panel A (top-left)\n"
-    "- Panel B (top-right)\n"
-    "- Panel C (bottom-left)\n"
-    "- Panel D (bottom-right)\n"
-    "Return ONLY valid JSON matching the schema.\n"
-    "Look closely inside each panel to see which single panel is physically RIGHT-SIDE-UP:\n"
-    "- Standing people have heads UP and feet DOWN.\n"
-    "- Sky, clouds, ceilings, and tree tops are at the TOP of the panel; ground/water/floors at the BOTTOM.\n"
-    "- Any signs, text, or buildings stand vertically upright rather than sideways or upside-down.\n"
-    'Choose upright_panel = "A", "B", "C", or "D" (or "unclear" only if totally abstract/top-down).'
-)
-
-_SYSTEM_PROMPT = (
-    "You are an archival film scan inspector. Analyze the provided digitized film photo and return ONLY valid JSON "
-    "matching the requested schema.\n\n"
-    "STEP 1 - ORIENTATION OBSERVATION:\n"
-    "- In orientation_cue, briefly state what upright cues you see in the RAW image as shown (sky, ground/water, "
-    "standing people's heads/feet, trees, buildings, readable text) and which edge of the RAW image is UP.\n"
-    "- Set scene_top_direction to the edge of the RAW image that the top of the real-world scene points toward:\n"
-    '  * "up"    -> Already upright (top of heads/sky is at the top edge, 12 o\'clock). rotation_deg = 0.\n'
-    '  * "left"  -> Sideways with heads/sky pointing toward the LEFT edge (9 o\'clock). rotation_deg = 90.\n'
-    '  * "down"  -> Upside-down with heads/sky pointing toward the BOTTOM edge (6 o\'clock). rotation_deg = 180.\n'
-    '  * "right" -> Sideways with heads/sky pointing toward the RIGHT edge (3 o\'clock). rotation_deg = 270.\n'
-    '  * "unclear" -> Abstract/top-down shot with no clear gravity direction (set low rotation_confidence < 0.6).\n\n'
-    "STEP 2 - QUARTZ CAMERA DATE STAMP OCR:\n"
-    "- Carefully inspect ALL FOUR corners of the photo for an imprinted camera date stamp "
-    "(typically orange/red/yellow 7-segment LED digits, or small white/amber dot-matrix characters like "
-    '"\'98 07 14", "\'01 7 8", "99 12 31", "07 14 \'98").\n'
-    "- Many 1990s/2000s quartz backs print a leading apostrophe before the 2-digit year and use SPACES "
-    'instead of leading zeros for single-digit months/days (e.g. "\'01  7  8" = 2001-07-08, NOT "10:78" or "10/78"). '
-    "Always preserve all 3 separate numeric fields in raw_date_text.\n"
-    "- Note: on sideways/upside-down scans, the date stamp will also be rotated until made upright. Always report "
-    "stamp_corner relative to the UPRIGHT photo (usually bottom_right, occasionally bottom_left/top_right/top_left).\n"
-    "- If you see ANY faint or small numeric date stamp (even if partially hard to read), set has_date_stamp=true, "
-    "set stamp_corner, transcribe best digits in raw_date_text, and set date_confidence <= 0.75 so a zoomed crop verifies it.\n"
-    "- Set date_ambiguous=true if month/day or year/month/day order cannot be determined from the digits alone.\n"
-    "- Set is_blank_or_corrupt=true only if the frame is solid black/white, unexposed blank film, or severely corrupted."
-)
-
-_CORNER_SYSTEM_PROMPT = (
-    "You are reading a zoomed-in corner of an upright digitized film scan to verify an imprinted quartz camera date stamp "
-    "(typically orange/red/yellow 7-segment LED digits). Return ONLY valid JSON.\n"
-    '- Transcribe exact digits into raw_date_text as 3 separate numbers (e.g. "\'98 07 14", "\'01 7 8", or "07 14 \'98").\n'
-    '- Note that single-digit months/days are often space-padded without leading zeros (e.g. "\'01  7  8" = 2001-07-08, '
-    "with the leading apostrophe marking the 2-digit year; do not misread it as a time or 2-part number).\n"
-    "- Expand 2-digit years (>=70 -> 19xx, <70 -> 20xx).\n"
-    "- Set date_ambiguous=true if month and day (or year) order is uncertain."
-)
-
-_DATE_FORMAT_HINTS: dict[str, str] = {
-    "YY_MM_DD": (
-        'User-configured quartz date order: YY MM DD (Year Month Day, e.g. "\'01 7 8" = 2001-07-08). '
-        "Keep all 3 numeric fields separate in raw_date_text."
-    ),
-    "MM_DD_YY": (
-        'User-configured quartz date order: MM DD YY (Month Day Year, e.g. "7 8 \'01" = 2001-07-08). '
-        "Keep all 3 numeric fields separate in raw_date_text."
-    ),
-    "DD_MM_YY": (
-        'User-configured quartz date order: DD MM YY (Day Month Year, e.g. "8 7 \'01" = 2001-07-08). '
-        "Keep all 3 numeric fields separate in raw_date_text."
-    ),
-}
 
 
 def _load_frame_working_srgb(
@@ -400,7 +156,6 @@ def _load_frame_working_srgb(
 
     f32, _ = to_float32_rgb(src_arr)
 
-    # Always analyze at rotation_deg=0 so predicted rotation_deg is absolute relative to raw scan
     geom = FrameGeometry(
         frame_index=int(row["frame_index"]),
         crop_x=float(row["crop_x"]),
@@ -421,472 +176,6 @@ def _load_frame_working_srgb(
         icc_raw = row["icc_bytes"]
         icc_bytes = bytes(icc_raw) if icc_raw is not None else None
     return to_srgb_uint8(cropped_f32, icc_bytes)
-
-
-def _encode_pil_jpeg_b64(
-    pil_img: Image.Image, *, max_edge: int | None = None, quality: int = 88
-) -> str:
-    img = pil_img
-    if max_edge is not None and max(img.size) > max_edge:
-        scale = max_edge / float(max(img.size))
-        new_w = max(1, int(round(img.width * scale)))
-        new_h = max(1, int(round(img.height * scale)))
-        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=True)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
-
-
-def crop_corner_for_zoom(
-    pil_upright_base: Image.Image,
-    *,
-    rotation_deg: int,
-    stamp_corner: str,
-    width_frac: float = 0.38,
-    height_frac: float = 0.30,
-) -> Image.Image:
-    """Rotate frame upright by rotation_deg CW and crop the requested corner at full preview res."""
-    arr = np.asarray(pil_upright_base, dtype=np.uint8)
-    upright_arr = rotate_image_cw(arr, rotation_deg)
-    h, w = upright_arr.shape[:2]
-
-    cw = max(16, int(round(w * width_frac)))
-    ch = max(16, int(round(h * height_frac)))
-
-    if stamp_corner == "top_left":
-        x0, y0 = 0, 0
-    elif stamp_corner == "top_right":
-        x0, y0 = max(0, w - cw), 0
-    elif stamp_corner == "bottom_left":
-        x0, y0 = 0, max(0, h - ch)
-    else:  # bottom_right
-        x0, y0 = max(0, w - cw), max(0, h - ch)
-
-    patch = upright_arr[y0 : min(h, y0 + ch), x0 : min(w, x0 + cw)]
-    pil_patch = Image.fromarray(patch, mode="RGB")
-    if pil_patch.width < 512:
-        scale = 512.0 / max(1, pil_patch.width)
-        pil_patch = pil_patch.resize(
-            (512, max(1, int(round(pil_patch.height * scale)))),
-            Image.Resampling.BICUBIC,
-        )
-    return pil_patch
-
-
-def remap_corner_cw(corner: str, delta_cw_deg: int) -> str:
-    """Remap a corner name when rotating upright reference frame clockwise by delta_cw_deg."""
-    if corner not in _CORNERS_CW:
-        return corner
-    steps = (int(delta_cw_deg) // 90) % 4
-    idx = _CORNERS_CW.index(corner)
-    return _CORNERS_CW[(idx + steps) % 4]
-
-
-def build_orientation_grid_image(
-    pil_base: Image.Image, *, cell_size: int = 520
-) -> Image.Image:
-    """Build a 2x2 comparison grid of 0, 90 CW, 180, and 270 CW views labeled A, B, C, D."""
-    arr = np.asarray(pil_base, dtype=np.uint8)
-    header_h = 36
-    pad = 12
-    grid_w = cell_size * 2 + pad * 3
-    grid_h = (cell_size + header_h) * 2 + pad * 3
-    canvas = Image.new("RGB", (grid_w, grid_h), (20, 20, 20))
-    draw = ImageDraw.Draw(canvas)
-    try:
-        font = ImageFont.load_default(size=24)
-    except TypeError:
-        font = ImageFont.load_default()
-
-    candidates = (("A", 0), ("B", 90), ("C", 180), ("D", 270))
-    for idx, (label, rot_deg) in enumerate(candidates):
-        col = idx % 2
-        row = idx // 2
-        cx0 = pad + col * (cell_size + pad)
-        cy0 = pad + row * (cell_size + header_h + pad)
-
-        # Header banner + border frame
-        draw.rectangle(
-            [cx0, cy0, cx0 + cell_size - 1, cy0 + header_h + cell_size - 1],
-            outline=(110, 110, 110),
-            fill=(12, 12, 12),
-            width=2,
-        )
-        draw.rectangle(
-            [cx0 + 1, cy0 + 1, cx0 + cell_size - 2, cy0 + header_h],
-            fill=(40, 56, 78),
-        )
-        draw.text(
-            (cx0 + cell_size // 2, cy0 + header_h // 2),
-            label,
-            fill=(255, 255, 255),
-            font=font,
-            anchor="mm",
-        )
-
-        rotated = Image.fromarray(rotate_image_cw(arr, rot_deg), mode="RGB")
-        scale = min(
-            (cell_size - 8) / max(1, rotated.width),
-            (cell_size - 8) / max(1, rotated.height),
-        )
-        rw = max(1, int(round(rotated.width * scale)))
-        rh = max(1, int(round(rotated.height * scale)))
-        resized = rotated.resize((rw, rh), Image.Resampling.LANCZOS)
-        px = cx0 + (cell_size - rw) // 2
-        py = cy0 + header_h + (cell_size - rh) // 2
-        canvas.paste(resized, (px, py))
-
-    return canvas
-
-
-def _strip_json_fences(raw_text: str) -> str:
-    text = raw_text.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-    return text
-
-
-MAX_VLM_RESPONSE_BYTES = 4 * 1024 * 1024
-_MAX_VLM_ERROR_BYTES = 64 * 1024
-_SECRET_KV_RE = re.compile(
-    r"(?i)(authorization\s*[:=]\s*bearer\s+|bearer\s+|(?:api[_-]?key|access[_-]?token|token)\s*[:=]\s*)([^\s\"',;&]+)"
-)
-
-
-def _url_origin(url: str) -> tuple[str, str, int] | None:
-    """Return normalized (scheme, hostname, port) origin tuple or None if invalid."""
-    try:
-        parsed = urllib.parse.urlsplit(url.strip())
-    except ValueError:
-        return None
-    scheme = parsed.scheme.lower()
-    host = (parsed.hostname or "").lower()
-    if scheme not in ("http", "https") or not host:
-        return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is None:
-        port = 443 if scheme == "https" else 80
-    return (scheme, host, port)
-
-
-def _redact_error_text(
-    text: str, secret: str | None = None, *, max_len: int = 400
-) -> str:
-    """Redact credentials/tokens and bound upstream error text before logging or persistence."""
-    cleaned = text
-    if secret:
-        cleaned = cleaned.replace(secret, "[REDACTED]")
-    cleaned = _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}[REDACTED]", cleaned)
-    cleaned = re.sub(r"[\r\n\t]+", " ", cleaned).strip()
-    if len(cleaned) > max_len:
-        cleaned = cleaned[:max_len] + "..."
-    return cleaned
-
-
-class _SafeVlmRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Block scheme downgrades/non-HTTP(S) redirects and strip Authorization cross-origin."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        try:
-            validated_new = validate_http_url(newurl)
-        except ValueError as exc:
-            raise urllib.error.HTTPError(
-                newurl, code, f"Blocked unsafe redirect target: {exc}", headers, fp
-            ) from exc
-        src_origin = _url_origin(req.full_url)
-        dst_origin = _url_origin(validated_new)
-        if src_origin is not None and dst_origin is not None:
-            if src_origin[0] == "https" and dst_origin[0] == "http":
-                raise urllib.error.HTTPError(
-                    validated_new,
-                    code,
-                    "Blocked HTTPS-to-HTTP redirect downgrade",
-                    headers,
-                    fp,
-                )
-        redirected = super().redirect_request(
-            req, fp, code, msg, headers, validated_new
-        )
-        if redirected is not None and src_origin != dst_origin:
-            for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
-                for key in list(hdr_map.keys()):
-                    if key.lower() == "authorization":
-                        hdr_map.pop(key, None)
-        return redirected
-
-
-_VLM_OPENER = urllib.request.build_opener(_SafeVlmRedirectHandler())
-
-
-def _post_chat_completion(
-    endpoint: VisionEndpointConfig,
-    *,
-    system_prompt: str,
-    user_text: str,
-    image_b64: str,
-    schema_name: str,
-    json_schema: dict[str, Any],
-    supervisor: LlamaServerManager | None = None,
-) -> dict[str, Any]:
-    """Call OpenAI-compatible /v1/chat/completions with strict JSON schema + json_object fallback."""
-    url = validate_http_url(f"{endpoint.base_url.rstrip('/')}/chat/completions")
-    headers = {"Content-Type": "application/json"}
-    if endpoint.api_key:
-        headers["Authorization"] = f"Bearer {endpoint.api_key}"
-
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": user_text},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"},
-                },
-            ],
-        },
-    ]
-
-    formats_to_try: list[dict[str, Any]] = [
-        {
-            "type": "json_schema",
-            "json_schema": {
-                "name": schema_name,
-                "strict": True,
-                "schema": json_schema,
-            },
-        },
-        {"type": "json_object"},
-    ]
-
-    last_err: Exception | None = None
-    for idx, resp_fmt in enumerate(formats_to_try):
-        payload = {
-            "model": endpoint.model_name,
-            "temperature": 0.0,
-            "max_tokens": 640,
-            "response_format": resp_fmt,
-            "messages": messages,
-        }
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        try:
-            guard = (
-                supervisor.track_request() if supervisor is not None else nullcontext()
-            )
-            with guard:
-                with _VLM_OPENER.open(req, timeout=endpoint.timeout_s) as resp:
-                    raw_bytes = resp.read(MAX_VLM_RESPONSE_BYTES + 1)
-            if len(raw_bytes) > MAX_VLM_RESPONSE_BYTES:
-                raise RuntimeError(
-                    f"VLM response exceeded maximum allowed size ({MAX_VLM_RESPONSE_BYTES} bytes)"
-                )
-            resp_data = json.loads(raw_bytes.decode("utf-8"))
-            content = resp_data["choices"][0]["message"]["content"]
-            if isinstance(content, list):
-                content = "".join(
-                    str(part.get("text", ""))
-                    for part in content
-                    if isinstance(part, dict)
-                )
-            parsed = json.loads(_strip_json_fences(str(content)))
-            if not isinstance(parsed, dict):
-                raise ValueError("VLM response JSON was not an object")
-            return parsed
-        except urllib.error.HTTPError as http_err:
-            try:
-                err_raw = http_err.read(_MAX_VLM_ERROR_BYTES).decode(
-                    "utf-8", errors="replace"
-                )
-            finally:
-                http_err.close()
-            err_body = _redact_error_text(err_raw, endpoint.api_key)
-            if not err_body and http_err.reason:
-                err_body = _redact_error_text(str(http_err.reason), endpoint.api_key)
-            if http_err.code == 400 and idx == 0:
-                last_err = RuntimeError(f"HTTP 400: {err_body}")
-                continue
-            raise RuntimeError(
-                f"VLM endpoint HTTP {http_err.code}: {err_body}"
-            ) from http_err
-        except urllib.error.URLError as exc:
-            safe_msg = _redact_error_text(str(exc), endpoint.api_key)
-            raise RuntimeError(f"VLM endpoint unreachable: {safe_msg}") from exc
-        except (json.JSONDecodeError, KeyError, IndexError, ValueError) as exc:
-            last_err = exc
-            if idx == 0:
-                continue
-            safe_msg = _redact_error_text(str(exc), endpoint.api_key)
-            raise RuntimeError(f"VLM inference failed: {safe_msg}") from exc
-
-    raise RuntimeError(f"VLM inference failed: {last_err}")
-
-
-# ---------------------------------------------------------------------------
-# Quartz Date Parsing & Roll-Level Format Disambiguation
-# ---------------------------------------------------------------------------
-
-_DATE_TOKEN_RE = re.compile(r"('?)(\d{1,4})")
-
-
-@dataclass(frozen=True, slots=True)
-class _DateToken:
-    value: int
-    has_apostrophe: bool
-    digits: int
-
-
-def expand_two_digit_year(year_val: int) -> int | None:
-    """Expand 2-digit film-era year to 4-digit year (00..69 -> 20xx, 70..99 -> 19xx)."""
-    if 1900 <= year_val <= 2099:
-        return year_val
-    if 0 <= year_val <= 99:
-        if year_val >= 70:
-            return 1900 + year_val
-        return 2000 + year_val
-    return None
-
-
-def is_valid_calendar_date(
-    year: int | None, month: int | None, day: int | None
-) -> bool:
-    """Return True if (year, month, day) represents a plausible valid calendar date."""
-    if year is None or month is None or day is None:
-        return False
-    if year < 1950 or year > 2099:
-        return False
-    try:
-        dt.date(year, month, day)
-        return True
-    except ValueError:
-        return False
-
-
-def _tokenize_raw_date(raw_text: str) -> list[_DateToken]:
-    tokens: list[_DateToken] = []
-    for apos, num_str in _DATE_TOKEN_RE.findall(raw_text):
-        tokens.append(
-            _DateToken(
-                value=int(num_str),
-                has_apostrophe=bool(apos),
-                digits=len(num_str),
-            )
-        )
-    return tokens
-
-
-def infer_date_candidates(raw_text: str | None) -> dict[str, dt.date]:
-    """Infer all valid calendar interpretations keyed by format ('YY_MM_DD', 'YY_DD_MM', 'MM_DD_YY', 'DD_MM_YY')."""
-    if not raw_text:
-        return {}
-    tokens = _tokenize_raw_date(raw_text)
-    if len(tokens) != 3:
-        return {}
-
-    t0, t1, t2 = tokens
-    candidates: dict[str, dt.date] = {}
-
-    t0_forced_year = t0.has_apostrophe or t0.digits == 4 or t0.value > 31
-    t2_forced_year = t2.has_apostrophe or t2.digits == 4 or t2.value > 31
-
-    # YY MM DD and YY DD MM (when t0 is plausibly the year)
-    if not t2_forced_year:
-        y0 = expand_two_digit_year(t0.value)
-        if y0 is not None:
-            if is_valid_calendar_date(y0, t1.value, t2.value):
-                candidates["YY_MM_DD"] = dt.date(y0, t1.value, t2.value)
-            if is_valid_calendar_date(y0, t2.value, t1.value) and t1.value != t2.value:
-                # Include YY_DD_MM as an ambiguity marker when both <= 12, or as the valid candidate
-                # when YY_MM_DD is impossible (e.g. '98 14 07 -> 1998-07-14).
-                if (t1.value <= 12 and t2.value <= 12) or "YY_MM_DD" not in candidates:
-                    candidates["YY_DD_MM"] = dt.date(y0, t2.value, t1.value)
-
-    # MM DD YY and DD MM YY (when t2 is plausibly the year and t0 isn't forced year)
-    if not t0_forced_year:
-        y2 = expand_two_digit_year(t2.value)
-        if y2 is not None:
-            if is_valid_calendar_date(y2, t0.value, t1.value):
-                candidates["MM_DD_YY"] = dt.date(y2, t0.value, t1.value)
-            if is_valid_calendar_date(y2, t1.value, t0.value):
-                candidates["DD_MM_YY"] = dt.date(y2, t1.value, t0.value)
-
-    return candidates
-
-
-def _resolve_single_frame_date(
-    *,
-    has_date_stamp: bool,
-    raw_date_text: str | None,
-    parsed_year: int | None,
-    parsed_month: int | None,
-    parsed_day: int | None,
-    model_ambiguous: bool,
-    preferred_format: str = "auto",
-) -> tuple[str | None, bool, str | None]:
-    """Validate and resolve a single frame's date without roll context.
-
-    Returns ``(date_iso, date_ambiguous, inferred_format_tag)``.
-    """
-    if not has_date_stamp:
-        return None, False, None
-
-    candidates = infer_date_candidates(raw_date_text)
-    if candidates:
-        if preferred_format != "auto" and preferred_format in candidates:
-            return candidates[preferred_format].isoformat(), False, preferred_format
-
-        # Remove YY_DD_MM from unambiguous determination if model didn't flag it and YY_MM_DD is valid,
-        # UNLESS both non-year tokens <= 12 and model flagged ambiguous.
-        primary_keys = [k for k in candidates if k != "YY_DD_MM"]
-        unique_dates = set(candidates.values())
-        if len(candidates) == 1 or len(unique_dates) == 1:
-            fmt, d = next(iter(candidates.items()))
-            return d.isoformat(), False, fmt
-
-        if not model_ambiguous and len(primary_keys) == 1 and "YY_MM_DD" in candidates:
-            # e.g. '98 07 04 where model was confident it is YY_MM_DD
-            return candidates["YY_MM_DD"].isoformat(), False, "YY_MM_DD"
-
-        # Multiple valid interpretations exist (e.g. 07 04 '98, or '98 07 04 flagged ambiguous)
-        # Prefer VLM's parsed date as tentative ISO if valid, else first candidate, while marking ambiguous=True
-        norm_parsed_y = (
-            expand_two_digit_year(parsed_year) if parsed_year is not None else None
-        )
-        if is_valid_calendar_date(norm_parsed_y, parsed_month, parsed_day):
-            tentative = dt.date(int(norm_parsed_y), int(parsed_month), int(parsed_day))  # type: ignore[arg-type]
-            for cand in candidates.values():
-                if cand == tentative:
-                    return tentative.isoformat(), True, None
-        first_date = next(iter(candidates.values()))
-        return first_date.isoformat(), True, None
-
-    # No parseable 3-token raw_date_text -> validate VLM's parsed_year/month/day directly
-    if parsed_year is not None or parsed_month is not None or parsed_day is not None:
-        norm_y = expand_two_digit_year(parsed_year) if parsed_year is not None else None
-        if is_valid_calendar_date(norm_y, parsed_month, parsed_day):
-            iso = dt.date(int(norm_y), int(parsed_month), int(parsed_day)).isoformat()  # type: ignore[arg-type]
-            return iso, bool(model_ambiguous), None
-        # Invalid calendar date (e.g. Feb 30) -> null out ISO & flag ambiguous for human review
-        return None, True, None
-
-    return None, True, None
 
 
 def _should_run_corner_zoom(resp: VlmFrameResponse, *, corner_zoom: bool) -> bool:
@@ -942,9 +231,6 @@ def analyze_single_frame(
     rot_uncertain = pass1.scene_top_direction == "unclear"
     grid_note: str | None = None
 
-    # Stage 2: Always run side-by-side 2x2 upright verification on non-blank frames
-    # so single-image VLM upright-prior hallucinations (confident 0° on sideways photos)
-    # are caught and Pass-1 vs Grid disagreements flag low_rotation_confidence.
     if verify_orientation and not pass1.is_blank_or_corrupt:
         pil_grid = build_orientation_grid_image(pil_base)
         b64_grid = _encode_pil_jpeg_b64(pil_grid, max_edge=1120, quality=90)
@@ -969,8 +255,6 @@ def analyze_single_frame(
                 rot_uncertain = False
                 grid_note = f"grid={grid_resp.upright_panel}({final_rot}°)"
             else:
-                # 2x2 side-by-side comparison is much stronger than single-image Pass 1;
-                # only flag disagreement when the grid itself is not strongly confident (< 0.90).
                 rot_uncertain = grid_conf < 0.90
                 rot_conf = grid_conf
                 final_rot = verified_rot
@@ -1053,7 +337,6 @@ def analyze_single_frame(
         else "none"
     )
 
-    # Merge review reasons without clobbering Phase 2 geometry/state flags
     try:
         existing_reasons = json.loads(row["review_reasons_json"] or "[]")
         if not isinstance(existing_reasons, list):
@@ -1092,189 +375,6 @@ def analyze_single_frame(
         "vlm_notes": combined_notes,
     }
     return update_payload, used_zoom
-
-
-def disambiguate_roll_dates(
-    repo: CatalogRepository,
-    folder_keys: set[tuple[int, str]],
-    *,
-    confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
-) -> int:
-    """Disambiguate ambiguous quartz dates per folder (roll) and flag >12-month jumps."""
-    if not folder_keys:
-        return 0
-
-    rows = repo.list_active_frames_in_folders(folder_keys)
-    by_folder: dict[tuple[int, str], list[Any]] = {}
-    for row in rows:
-        rel_path = str(row["rel_path"])
-        idx = rel_path.rfind("/")
-        folder = rel_path[:idx] if idx >= 0 else ""
-        by_folder.setdefault((int(row["root_id"]), folder), []).append(row)
-
-    resolved_count = 0
-    for folder_rows in by_folder.values():
-        # Step 1: Identify unambiguous formats proven by frames in this folder
-        format_votes: Counter[str] = Counter()
-        for row in folder_rows:
-            if str(row["date_source"]) not in ("vlm", "roll_propagated"):
-                continue
-            raw_text = row["date_raw_text"]
-            cands = infer_date_candidates(raw_text)
-            if not cands:
-                continue
-            primary = [k for k in cands if k != "YY_DD_MM"]
-            if len(cands) == 1:
-                format_votes[next(iter(cands))] += 1
-            elif (
-                len(primary) == 1
-                and "YY_MM_DD" in cands
-                and not bool(row["date_ambiguous"])
-            ):
-                format_votes["YY_MM_DD"] += 1
-
-        dominant_fmt: str | None = None
-        if len(format_votes) == 1:
-            dominant_fmt = next(iter(format_votes))
-        elif len(format_votes) > 1:
-            # Conflicting unambiguous formats in same folder -> cannot safely auto-resolve ambiguous siblings
-            dominant_fmt = None
-
-        # Step 2: Resolve ambiguous siblings that match the proven roll format
-        effective_dates: dict[int, dt.date] = {}
-        pending_updates: dict[int, dict[str, Any]] = {}
-
-        for row in folder_rows:
-            fid = int(row["id"])
-            raw_text = row["date_raw_text"]
-            cur_iso = row["date_iso"]
-            cur_source = str(row["date_source"] or "")
-            cur_ambig = bool(row["date_ambiguous"])
-            cur_conf = float(row["date_confidence"])
-
-            if (
-                cur_source != "manual"
-                and cur_ambig
-                and raw_text
-                and dominant_fmt is not None
-            ):
-                cands = infer_date_candidates(raw_text)
-                if dominant_fmt in cands:
-                    resolved_dt = cands[dominant_fmt]
-                    effective_dates[fid] = resolved_dt
-                    try:
-                        reasons = [
-                            str(r)
-                            for r in json.loads(row["review_reasons_json"] or "[]")
-                        ]
-                    except (TypeError, json.JSONDecodeError):
-                        reasons = []
-                    # Only clear ambiguous_date when OCR confidence meets the configured threshold
-                    new_reasons = [
-                        r for r in reasons if r != REVIEW_REASON_AMBIGUOUS_DATE
-                    ]
-                    if (
-                        cur_conf < confidence_threshold
-                        and REVIEW_REASON_AMBIGUOUS_DATE not in new_reasons
-                    ):
-                        new_reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
-                    note_suffix = f"Resolved {dominant_fmt} from roll"
-                    existing_note = row["vlm_notes"]
-                    new_note = (
-                        f"{existing_note}; {note_suffix}"
-                        if existing_note
-                        else note_suffix
-                    )
-                    pending_updates[fid] = {
-                        "date_iso": resolved_dt.isoformat(),
-                        "date_source": "roll_propagated",
-                        "date_ambiguous": False,
-                        "needs_review": bool(new_reasons),
-                        "review_reasons": new_reasons,
-                        "vlm_notes": new_note,
-                    }
-                    resolved_count += 1
-                    continue
-
-            if cur_iso:
-                try:
-                    effective_dates[fid] = dt.date.fromisoformat(str(cur_iso))
-                except ValueError:
-                    pass
-
-        # Step 3: Check for >12-month date jumps across the roll
-        if len(effective_dates) >= 2:
-            ordinals = sorted(d.toordinal() for d in effective_dates.values())
-            if len(ordinals) == 2:
-                jump_ids = (
-                    set(effective_dates.keys())
-                    if (ordinals[1] - ordinals[0]) > MAX_ROLL_DATE_SPAN_DAYS
-                    else set()
-                )
-            else:
-                mid = len(ordinals) // 2
-                median_ord = (
-                    ordinals[mid]
-                    if len(ordinals) % 2 == 1
-                    else (ordinals[mid - 1] + ordinals[mid]) // 2
-                )
-                jump_ids = {
-                    fid
-                    for fid, eff_dt in effective_dates.items()
-                    if abs(eff_dt.toordinal() - median_ord) > MAX_ROLL_DATE_SPAN_DAYS
-                }
-
-            for row in folder_rows:
-                fid = int(row["id"])
-                if str(row["date_source"] or "") == "manual":
-                    continue
-                eff_dt = effective_dates.get(fid)
-                if eff_dt is None or fid not in jump_ids:
-                    continue
-                if fid in pending_updates:
-                    upd = pending_updates[fid]
-                    reasons = list(upd["review_reasons"])
-                    if REVIEW_REASON_AMBIGUOUS_DATE not in reasons:
-                        reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
-                    upd["date_ambiguous"] = True
-                    upd["needs_review"] = True
-                    upd["review_reasons"] = reasons
-                    resolved_count = max(0, resolved_count - 1)
-                else:
-                    try:
-                        reasons = [
-                            str(r)
-                            for r in json.loads(row["review_reasons_json"] or "[]")
-                        ]
-                    except (TypeError, json.JSONDecodeError):
-                        reasons = []
-                    if REVIEW_REASON_AMBIGUOUS_DATE not in reasons:
-                        reasons.append(REVIEW_REASON_AMBIGUOUS_DATE)
-                    pending_updates[fid] = {
-                        "date_iso": eff_dt.isoformat(),
-                        "date_source": str(row["date_source"]),
-                        "date_ambiguous": True,
-                        "needs_review": True,
-                        "review_reasons": reasons,
-                        "vlm_notes": row["vlm_notes"],
-                    }
-
-        revs_by_id = {int(r["id"]): int(r["revision"]) for r in folder_rows}
-        for fid, upd in pending_updates.items():
-            updated = repo.update_frame_roll_date(
-                fid,
-                date_iso=upd["date_iso"],
-                date_source=upd["date_source"],
-                date_ambiguous=upd["date_ambiguous"],
-                needs_review=upd["needs_review"],
-                review_reasons=upd["review_reasons"],
-                vlm_notes=upd.get("vlm_notes"),
-                expected_revision=revs_by_id.get(fid),
-            )
-            if not updated and not upd["date_ambiguous"]:
-                resolved_count = max(0, resolved_count - 1)
-
-    return resolved_count
 
 
 def _resolve_endpoint_for_run(
@@ -1583,7 +683,6 @@ def analyze_catalog_vlm(
                 ),
             )
         else:
-            # Re-count needs_review & dated across touched frames after roll disambiguation
             job_status = (
                 "failed"
                 if (total > 0 and analyzed == 0 and errors > 0)
