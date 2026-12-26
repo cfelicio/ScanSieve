@@ -10,17 +10,20 @@ ScanSieve (`AGPL-3.0-or-later`) relies on the open-source Python packages below 
 | **imagecodecs** | BSD-3-Clause | https://github.com/cgohlke/imagecodecs (bundles ZSTD, Deflate, LZW, JPEG, AVIF, WebP codecs) |
 | **NumPy** | BSD-3-Clause | https://numpy.org/ |
 | **OpenCV (`opencv-python-headless`)** | Apache-2.0 | https://github.com/opencv/opencv-python |
-| **Pillow** | HPND (MIT-CMU style) | https://python-pillow.org/ |
+| **Pillow** | MIT-CMU | https://python-pillow.org/ |
 | **LittleCMS2 (`lcms2`)** | MIT | Bundled via Pillow `ImageCms` for ICC profile transforms |
-| **Pydantic** | MIT | https://github.com/pydantic/pydantic |
-| **Typer** | MIT | https://github.com/tiangolo/typer |
+| **Pydantic** (`pydantic`, `pydantic-core`, `annotated-types`, `typing-inspection`) | MIT | https://github.com/pydantic/pydantic |
+| **Typer** (`typer`, `rich`, `markdown-it-py`, `mdurl`, `Pygments`, `shellingham`, `annotated-doc`) | MIT / BSD-2-Clause | https://github.com/tiangolo/typer |
+| **typing_extensions** | PSF-2.0 | https://github.com/python/typing_extensions |
 
-## Development & Test Dependencies (`[project.optional-dependencies]`)
+## Development, Test & Packaging Dependencies (`[project.optional-dependencies]`)
 
-| Component | License | Upstream |
+| Component | License | Upstream / Notes |
 | --- | --- | --- |
-| **pytest** | MIT | https://github.com/pytest-dev/pytest |
+| **pytest** (`pytest`, `pluggy`, `iniconfig`, `packaging`, `colorama`) | MIT / Apache-2.0 / BSD-3-Clause | https://github.com/pytest-dev/pytest |
 | **ruff** | MIT | https://github.com/astral-sh/ruff |
+| **Playwright (`playwright`)** | Apache-2.0 | https://github.com/microsoft/playwright-python (optional `ui` smoke test extra) |
+| **PyInstaller** (`pyinstaller`, `pyinstaller-hooks-contrib`, `altgraph`, `pefile`, `pywin32-ctypes`) | GPL-2.0-or-later with Bootloader Exception / Apache-2.0 / MIT / BSD-3-Clause | https://github.com/pyinstaller/pyinstaller (optional `release` portable bundler; bootloader exception permits bundling ScanSieve under AGPL-3.0-or-later) |
 
 ## Optional On-Demand Local AI Runtime (`data/runtime/`)
 
