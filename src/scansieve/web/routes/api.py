@@ -1271,7 +1271,10 @@ class ApiRouter:
                     raise LookupError(f"Source file {source_id} not found")
                 raise ValueError(f"Source file {source_id} is not active")
             new_ids = self.repo.get_source_frame_ids(source_id)
-            invalidate_thumbnails(self.paths, list({*old_ids, *new_ids}))
+            removed_ids = list(set(old_ids) - set(new_ids))
+            if removed_ids:
+                invalidate_thumbnails(self.paths, removed_ids, evict_state=True)
+            invalidate_thumbnails(self.paths, new_ids)
             if not new_ids:
                 raise LookupError(f"Source file {source_id} not found")
             first_detail = self.repo.get_frame_detail(new_ids[0])

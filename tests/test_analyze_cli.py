@@ -340,3 +340,61 @@ def test_geometry_rejects_stale_writes_and_deleted_source_mid_flight(
     assert abs(edited["crop_x"] - 0.42) < 1e-6
     assert abs(edited["deskew_deg"] - 2.5) < 1e-6
     assert created_vf_id and repo.get_frame_detail(created_vf_id[0]) is not None
+
+
+def test_geometry_recompute_evicts_stale_and_deleted_thumbnails(
+    tmp_path: Path,
+) -> None:
+    """AUD-054: Recomputing geometry must unlink stale thumbs and evict deleted frame state."""
+    from scansieve.config import get_app_paths
+    from scansieve.db.repository import CatalogRepository
+    from scansieve.db.scanner import scan_root
+    from scansieve.imaging.analyze import analyze_catalog_geometry
+    from scansieve.web.cache import (
+        ProxyMemoryCache,
+        _get_thumb_state,
+        get_or_build_thumbnail,
+        thumb_path_for_frame,
+    )
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    img = np.full((240, 360, 3), 1200, dtype=np.uint16)
+    img[20:220, 25:335] = _make_textured_scene(200, 310, seed=77)
+    tifffile.imwrite(scans_dir / "single.tif", img, photometric="rgb", metadata=None)
+
+    paths = get_app_paths(tmp_path / "data")
+    scan_root(scans_dir, paths=paths, workers=1)
+    analyze_catalog_geometry(paths=paths, workers=1, recompute=False)
+
+    repo = CatalogRepository(paths.db_path)
+    frames, _ = repo.list_frames(per_page=10)
+    f0 = frames[0]
+    vf = repo.add_virtual_frame(
+        int(f0["source_file_id"]),
+        crop_x=0.5,
+        crop_y=0.1,
+        crop_w=0.4,
+        crop_h=0.8,
+    )
+    f0_id = int(f0["id"])
+    vf_id = int(vf["id"])
+
+    cache = ProxyMemoryCache()
+    row0 = repo.get_frame_with_source(f0_id)
+    row1 = repo.get_frame_with_source(vf_id)
+    assert row0 is not None and row1 is not None
+    get_or_build_thumbnail(paths, cache, row0)
+    get_or_build_thumbnail(paths, cache, row1)
+
+    t0_old = thumb_path_for_frame(paths, f0_id, revision=int(row0["revision"]))
+    t1_old = thumb_path_for_frame(paths, vf_id, revision=int(row1["revision"]))
+    assert t0_old.is_file() and t1_old.is_file()
+
+    # Recompute collapses back to 1 frame, deleting vf_id and updating f0_id
+    analyze_catalog_geometry(paths=paths, workers=1, recompute=True)
+    assert not t0_old.exists()
+    assert not t1_old.exists()
+    state = _get_thumb_state(paths)
+    assert vf_id not in state.locks
+    assert vf_id not in state.generations

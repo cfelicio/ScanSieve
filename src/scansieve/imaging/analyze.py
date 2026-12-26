@@ -22,6 +22,7 @@ from scansieve.imaging.detect import detect_image_state
 from scansieve.imaging.geometry import analyze_image_geometry
 from scansieve.imaging.loader import load_full_image
 from scansieve.imaging.pipeline import FrameRecipe
+from scansieve.web.cache import invalidate_thumbnails
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +220,17 @@ def analyze_catalog_geometry(
                             src_label,
                         )
                     else:
+                        old_ids = set(
+                            revisions_by_source.get(res.source_file_id, {}).keys()
+                        )
+                        new_ids = set(repo.get_source_frame_ids(res.source_file_id))
+                        removed_ids = list(old_ids - new_ids)
+                        if removed_ids:
+                            invalidate_thumbnails(
+                                app_paths, removed_ids, evict_state=True
+                            )
+                        if new_ids:
+                            invalidate_thumbnails(app_paths, list(new_ids))
                         analyzed += 1
                         if res.is_multiframe:
                             multiframe_sources += 1
