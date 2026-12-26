@@ -36,7 +36,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           python -m pip install pip-audit
-          pip-audit --skip-editable
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): Pillow <=13.0.0 PIL.ImageMath integer div/mod;
+          # ScanSieve does not use PIL.ImageMath and no fixed Pillow release exists on PyPI yet (AUD-052).
+          # Remove --ignore-vuln once Pillow >13.0.0 is released and constraints.txt is bumped.
+          pip-audit --skip-editable --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
       - name: Lint with ruff
         run: ruff check src tests
