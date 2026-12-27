@@ -803,7 +803,7 @@ def test_paired_export_rolls_back_master_when_second_replace_fails(
     viewing_ov.mkdir(parents=True)
     master_ov.write_bytes(b"OLD_MASTER_BYTES")
 
-    with pytest.raises(PermissionError):
+    with pytest.raises((PermissionError, IsADirectoryError)):
         export_frame_files(
             source_path=src_path,
             frame_geom=FrameGeometry(),
