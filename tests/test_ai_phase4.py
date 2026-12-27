@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import io
 import json
+import os
 import socketserver
 import sys
 import tarfile
@@ -1085,7 +1086,10 @@ def test_watchdog_respects_in_flight_requests_and_unregisters_atexit(
     mgr = LlamaServerManager(paths, idle_timeout_s=0.35, startup_timeout_s=5.0)
 
     # Start a harmless sleeping child process directly to test watchdog + stop()
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        start_new_session=(os.name != "nt"),
+    )
     with mgr._lock:
         mgr._proc = proc
         mgr._port = 19999
@@ -1993,7 +1997,10 @@ def test_llama_server_manager_races_backend_override_and_log_cleanup(
 
     # 3. Calling stop() during _wait_for_health aborts quickly (not 90s timeout)
     mgr_wait = LlamaServerManager(paths, startup_timeout_s=30.0, idle_timeout_s=10.0)
-    dummy_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    dummy_proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        start_new_session=(os.name != "nt"),
+    )
     with mgr_wait._lock:
         mgr_wait._proc = dummy_proc
         mgr_wait._port = rt_mod.find_free_loopback_port()
@@ -2040,7 +2047,10 @@ def test_llama_server_manager_races_backend_override_and_log_cleanup(
     # 5. Restart immediately after stop keeps watchdog alive
     mgr_restart = LlamaServerManager(paths, idle_timeout_s=1.5, startup_timeout_s=5.0)
     for _ in range(2):
-        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        p = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            start_new_session=(os.name != "nt"),
+        )
         with mgr_restart._lock:
             mgr_restart._proc = p
             mgr_restart._port = 19998

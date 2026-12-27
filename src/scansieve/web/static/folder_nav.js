@@ -243,9 +243,12 @@ export function bindFolderModals({
       e.preventDefault();
       submitNewExportFolder();
     } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      el.fbNewFolderRow.classList.add("hidden");
+      if (!el.fbNewFolderRow.classList.contains("hidden")) {
+        e.preventDefault();
+        e.stopPropagation();
+        el.fbNewFolderRow.classList.add("hidden");
+        el.fbNewFolderInput.blur();
+      }
     }
   });
   el.btnFbSelect.addEventListener("click", () => {

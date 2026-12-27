@@ -389,7 +389,11 @@ class LlamaServerManager:
                 return
             if os.name != "nt":
                 try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    pgid = os.getpgid(proc.pid)
+                    if pgid != os.getpgrp():
+                        os.killpg(pgid, signal.SIGTERM)
+                    else:
+                        proc.terminate()
                 except (ProcessLookupError, PermissionError, OSError):
                     proc.terminate()
             else:
@@ -399,7 +403,11 @@ class LlamaServerManager:
             except subprocess.TimeoutExpired:
                 if os.name != "nt":
                     try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                        pgid = os.getpgid(proc.pid)
+                        if pgid != os.getpgrp():
+                            os.killpg(pgid, signal.SIGKILL)
+                        else:
+                            proc.kill()
                     except (ProcessLookupError, PermissionError, OSError):
                         proc.kill()
                 else:

@@ -270,11 +270,18 @@ def test_config_env_strip_expanduser_runtime_tmp_and_cli_flags(
     paths.ensure_dirs()
     assert paths.runtime_tmp_dir.is_dir()
 
-    help_res = runner.invoke(app, ["export", "--help"])
+    import re
+
+    help_res = runner.invoke(
+        app,
+        ["export", "--help"],
+        env={"NO_COLOR": "1", "TERM": "dumb"},
+    )
     assert help_res.exit_code == 0
-    assert "non_rejected" in help_res.stdout
-    assert "--dated-template" in help_res.stdout
-    assert "--undated-template" in help_res.stdout
+    clean_help = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", help_res.stdout)
+    assert "non_rejected" in clean_help
+    assert "--dated-template" in clean_help
+    assert "--undated-template" in clean_help
 
     noai_res = runner.invoke(
         app,
